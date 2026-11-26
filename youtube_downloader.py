@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import sys
+import shutil
 import queue
 import threading
 import tkinter as tk
@@ -170,6 +172,12 @@ class DownloaderApp:
             fmt = f"bestvideo[height<={height}]+bestaudio/best[height<={height}]" if height else "bestvideo+bestaudio/best"
             postprocessors = []
 
+        # PyInstaller --onefile extracts bundled FFmpeg tools into this directory.
+        # In source mode, use FFmpeg from PATH if it is installed.
+        bundled_ffmpeg_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "ffmpeg"
+        ffmpeg_exe = bundled_ffmpeg_dir / "ffmpeg.exe"
+        ffmpeg_location = str(bundled_ffmpeg_dir) if ffmpeg_exe.exists() else shutil.which("ffmpeg")
+
         options = {
             "format": fmt,
             "outtmpl": str(folder / "%(title).180B [%(id)s].%(ext)s"),
@@ -185,6 +193,8 @@ class DownloaderApp:
             "retries": 3,
             "fragment_retries": 3,
         }
+        if ffmpeg_location:
+            options["ffmpeg_location"] = ffmpeg_location
         self.busy = True
         self.download_btn.configure(state="disabled")
         self.progress.configure(value=0)
