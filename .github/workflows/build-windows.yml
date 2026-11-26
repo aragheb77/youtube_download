@@ -44,11 +44,11 @@ jobs:
         shell: pwsh
         run: |
           choco install upx -y --no-progress
-          if (-not (Test-Path "C:\\ProgramData\\chocolatey\\bin\\upx.exe")) { throw "UPX installation failed." }
+          if (-not (Test-Path "C:/ProgramData/chocolatey/bin\\upx.exe")) { throw "UPX installation failed." }
       - name: Build standalone EXE with FFmpeg
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name YouTubeDownloader --upx-dir "C:\\ProgramData\\chocolatey\\bin" --add-binary "ffmpeg/ffmpeg.exe;ffmpeg" --add-binary "ffmpeg/ffprobe.exe;ffmpeg" youtube_downloader.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name YouTubeDownloader --upx-dir "C:/ProgramData/chocolatey/bin" --add-binary "ffmpeg/ffmpeg.exe;ffmpeg" --add-binary "ffmpeg/ffprobe.exe;ffmpeg" youtube_downloader.py
           $size = (Get-Item "dist/YouTubeDownloader.exe").Length / 1MB
           Write-Host ("EXE size: {0:N1} MB" -f $size)
       - name: Upload EXE artifact
