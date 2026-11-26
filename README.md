@@ -35,8 +35,10 @@ pyinstaller --noconfirm --clean --onefile --windowed --name YouTubeDownloader yo
 
 The executable will be in `dist/YouTubeDownloader.exe`.
 
-## FFmpeg note
-For formats that require combining separate video and audio streams, yt-dlp may need FFmpeg. The EXE workflow bundles the Python application and yt-dlp, but does not bundle FFmpeg. Install FFmpeg and make it available on PATH for those formats. Some formats may still download without it.
+## FFmpeg
+The Windows GitHub Actions build downloads FFmpeg and FFprobe and bundles both tools inside the EXE. MP3 extraction and audio/video merging should therefore work without separately installing FFmpeg or adding it to PATH. When running from source, FFmpeg should be installed and available on PATH.
+
+The bundled FFmpeg build is from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) and is a GPL build. FFmpeg is a separate third-party component; its license and source information are available in the FFmpeg project and build repository.
 
 ## Important legal note
 You are responsible for complying with YouTube's Terms of Service, copyright law, and the rights of content owners. Use this software only for content you own, content for which you have permission, or content that the platform explicitly makes available for download. This project does not bypass DRM, authentication, or paid access controls.
