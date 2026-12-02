@@ -19,7 +19,8 @@ export default function App() {
   const [lang,setLang]=useState<Lang>("en"), [mode,setMode]=useState<Mode>("single");
   const [url,setUrl]=useState(""), [preview,setPreview]=useState<Preview|null>(null), [previewBusy,setPreviewBusy]=useState(false), [previewError,setPreviewError]=useState("");
   const [quality,setQuality]=useState("Best"), [folder,setFolder]=useState(""), [playlistFolder,setPlaylistFolder]=useState(true), [numbering,setNumbering]=useState(true);
-  const [busy,setBusy]=useState(false), [progress,setProgress]=useState(0), [speed,setSpeed]=useState(""), [eta,setEta]=useState(""), [logs,setLogs]=useState<string[]>([]);\n  const [toolsReady,setToolsReady]=useState<boolean|null>(null), [toolsBusy,setToolsBusy]=useState(false), [toolsProgress,setToolsProgress]=useState(0), [toolsStage,setToolsStage]=useState(""), [toolsError,setToolsError]=useState("");
+  const [busy,setBusy]=useState(false), [progress,setProgress]=useState(0), [speed,setSpeed]=useState(""), [eta,setEta]=useState(""), [logs,setLogs]=useState<string[]>([]);
+  const [toolsReady,setToolsReady]=useState<boolean|null>(null), [toolsBusy,setToolsBusy]=useState(false), [toolsProgress,setToolsProgress]=useState(0), [toolsStage,setToolsStage]=useState(""), [toolsError,setToolsError]=useState("");
   const [completed,setCompleted]=useState(false), [completedFolder,setCompletedFolder]=useState("");
   const text=t[lang], rtl=lang==="ar";
   const selectedSize=preview?.sizes?.[quality]?.bytes;
@@ -29,7 +30,9 @@ export default function App() {
   useEffect(()=>{ let unlisten: (()=>void)[]=[]; let mounted=true;
     Promise.all([
       listen<any>("download-progress",e=>{if(!mounted)return;setProgress(Math.min(100,Math.max(0,e.payload.percent||0)));setSpeed(e.payload.speed||"");setEta(e.payload.eta||"");}),
-      listen<string>("download-log",e=>{if(mounted)setLogs(prev=>[...prev.slice(-149),e.payload]);}),\n      listen<any>("tools-progress",e=>{if(mounted){setToolsProgress(Math.min(100,e.payload.percent||0));setToolsStage(e.payload.stage||text.toolProgress);}}),\n      listen<boolean>("tools-installed",()=>{if(mounted){setToolsReady(true);setToolsBusy(false);setToolsProgress(100);}})
+      listen<string>("download-log",e=>{if(mounted)setLogs(prev=>[...prev.slice(-149),e.payload]);}),
+      listen<any>("tools-progress",e=>{if(mounted){setToolsProgress(Math.min(100,e.payload.percent||0));setToolsStage(e.payload.stage||text.toolProgress);}}),
+      listen<boolean>("tools-installed",()=>{if(mounted){setToolsReady(true);setToolsBusy(false);setToolsProgress(100);}})
     ]).then(fn=>{unlisten=fn;});
     return ()=>{mounted=false;unlisten.forEach(f=>f());};
   },[]);
@@ -44,7 +47,14 @@ export default function App() {
   const playlistItems=useMemo(()=>preview?.entries?.slice(1)||[],[preview]);
   async function paste(){try{const value=await navigator.clipboard.readText();if(value)setUrl(value.trim());}catch{setPreviewError("Clipboard access was blocked. Paste with Ctrl+V.");}}
   async function pickFolder(){try{const value=await invoke<string|null>("choose_folder");if(value)setFolder(value);}catch(e){setPreviewError(String(e));}}
+  async function installTools(){
+    setToolsBusy(true); setToolsProgress(0); setToolsError("");
+    try { await invoke("install_tools"); setToolsReady(true); }
+    catch(e) { setToolsError(String(e)); }
+    finally { setToolsBusy(false); }
+  }
   async function startDownload(){
+    if(!toolsReady){setToolsError("Install the required tools before downloading.");return;}
     if(!validUrl){setPreviewError(text.invalid);return;}
     if(mode==="playlist"&&!url.includes("list=")){setPreviewError(text.invalid);return;}
     if(!folder){await pickFolder();return;}
@@ -66,7 +76,8 @@ export default function App() {
         <button className={mode==="playlist"?"mode active":"mode"} onClick={()=>setMode("playlist")}><ListVideo size={17}/>{text.playlist}</button>
         <span className="mode-hint">{mode==="single"?text.singleHint:text.playlistHint}</span>
       </section>
-      {toolsReady===false&&<section className="card tools-setup"><div className="setup-mark"><ShieldCheck size={22}/></div><div className="setup-copy"><h2>{text.setupTitle}</h2><p>{text.setupText}</p>{toolsError&&<div className="inline-error">{toolsError}</div>}{toolsBusy&&<div className="setup-progress"><div className="progress-top"><span>{toolsStage||text.installingTools}</span><strong>{Math.round(toolsProgress)}%</strong></div><div className="progress-track"><div className="progress-fill" style={{width:`${toolsProgress}%`}}/></div></div>}</div><button className="install-tools-btn" onClick={installTools} disabled={toolsBusy}>{toolsBusy?<LoaderCircle size={16} className="spin"/>:<Download size={16}/>}{toolsBusy?text.installingTools:text.installTools}</button></section>}\n      <section className="card link-card">
+      {toolsReady===false&&<section className="card tools-setup"><div className="setup-mark"><ShieldCheck size={22}/></div><div className="setup-copy"><h2>{text.setupTitle}</h2><p>{text.setupText}</p>{toolsError&&<div className="inline-error">{toolsError}</div>}{toolsBusy&&<div className="setup-progress"><div className="progress-top"><span>{toolsStage||text.installingTools}</span><strong>{Math.round(toolsProgress)}%</strong></div><div className="progress-track"><div className="progress-fill" style={{width:`${toolsProgress}%`}}/></div></div>}</div><button className="install-tools-btn" onClick={installTools} disabled={toolsBusy}>{toolsBusy?<LoaderCircle size={16} className="spin"/>:<Download size={16}/>}{toolsBusy?text.installingTools:text.installTools}</button></section>}
+      <section className="card link-card">
         <div className="section-heading"><div className="section-icon"><Link2 size={17}/></div><div><h2>{text.url}</h2><p>{text.pasteHint}</p></div></div>
         <div className="url-input-row"><input value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://www.youtube.com/watch?v=…" spellCheck={false} disabled={busy}/><button className="paste-btn" onClick={paste} disabled={busy}><Clipboard size={16}/>{text.paste}</button></div>
       </section>
