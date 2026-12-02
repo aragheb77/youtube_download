@@ -349,7 +349,10 @@ class DownloaderApp:
         self.thumb_label.configure(image="", text="▶", width=19, height=6)
         self.preview_photo = None
         self.preview_info = None
+        self.current_playlist_info = None
         self.quality_sizes = {}
+        self._clear_playlist_rows()
+        self.playlist_total_var.set("إجمالي القائمة: جارٍ التحليل...")
         self.quality_size_label.configure(text="الحجم المتوقع: جارٍ الحساب...")
         self.size_summary.configure(text="جارٍ تقدير أحجام الجودة...")
         if not value.startswith(("https://", "http://")):
@@ -495,7 +498,7 @@ class DownloaderApp:
         audio_known = 0
         for video in videos:
             formats = video.get("formats") or []
-            audio_formats = [x for x in formats if x.get("acodec") not in (None, "none")]
+            audio_formats = [x for x in formats if x.get("vcodec") == "none" and x.get("acodec") not in (None, "none")]
             audio_formats.sort(key=lambda x: (x.get("abr") or 0, x.get("filesize") or x.get("filesize_approx") or 0), reverse=True)
             duration = video.get("duration") or 0
             def estimated_bytes(fmt):
