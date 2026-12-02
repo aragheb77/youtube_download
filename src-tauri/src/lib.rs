@@ -165,6 +165,15 @@ fn video_url(entry: &Value) -> String {
     }
     String::new()
 }
+fn video_format_selector(quality: &str) -> &'static str {
+    match quality {
+        "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
+        "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]",
+        "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]",
+        "360p" => "bestvideo[height<=360]+bestaudio/best[height<=360]",
+        _ => "bestvideo+bestaudio/best",
+    }
+}
 fn size_from_format(f: &Value, duration: f64) -> Option<f64> {
     f.get("filesize").or_else(|| f.get("filesize_approx")).and_then(Value::as_f64)
         .or_else(|| f.get("tbr").or_else(|| f.get("abr")).and_then(Value::as_f64).filter(|b| *b > 0.0)
@@ -268,14 +277,7 @@ pub async fn download(app: AppHandle, state: State<'_, DownloadState>, request: 
     if request.quality == "MP3" {
         cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]);
     } else {
-        let format = match request.quality.as_str() {
-            "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
-            "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]",
-            "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]",
-            "360p" => "bestvideo[height<=360]+bestaudio/best[height<=360]",
-            _ => "bestvideo+bestaudio/best",
-        };
-        cmd.args(["-f", format]);
+        cmd.args(["-f", video_format_selector(&request.quality)]);
     }
     cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s");
     cmd.arg(&request.url).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -353,6 +355,12 @@ mod tests {
         let sums = "abcdef0123456789  yt-dlp.exe\n1111111111111111  another.exe";
         assert_eq!(expected_hash(sums, "yt-dlp.exe").unwrap(), "abcdef0123456789");
         assert!(expected_hash(sums, "ffmpeg.exe").is_err());
+    }
+    #[test]
+    fn format_selectors_merge_video_and_audio_without_bv_star() {
+        assert_eq!(video_format_selector("720p"), "bestvideo[height<=720]+bestaudio/best[height<=720]");
+        assert_eq!(video_format_selector("Best"), "bestvideo+bestaudio/best");
+        assert!(!video_format_selector("1080p").contains("bv*"));
     }
     #[test]
     fn flat_playlist_ids_resolve_to_watch_urls() {
