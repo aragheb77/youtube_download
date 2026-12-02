@@ -46,7 +46,7 @@ jobs:
           Copy-Item $ffprobe.FullName "tools/ffprobe.exe" -Force
           Get-FileHash tools/yt-dlp.exe,tools/ffmpeg.exe,tools/ffprobe.exe -Algorithm SHA256 | Format-Table
       - name: Generate Windows app icons
-        run: npm run tauri icon assets/clipnest.svg
+        run: npx tauri icon assets/clipnest.svg
       - name: Build frontend
         run: npm run build
       - name: Rust formatting check
@@ -54,7 +54,7 @@ jobs:
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Build Windows app and installer
-        run: npm run tauri build -- --bundles nsis
+        run: npx tauri build --bundles nsis
       - name: Report artifact sizes
         shell: pwsh
         run: |
