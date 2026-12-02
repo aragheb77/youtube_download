@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDownToLine, Check, CheckCircle2, Clipboard, Clock3, Download, ExternalLink, FolderOpen, Globe2, Link2, ListVideo, LoaderCircle, Play, ShieldCheck, Sparkles, Video, X } from "lucide-react";
+import { ArrowDownToLine, Check, CheckCircle2, Clipboard, Clock3, Download, ExternalLink, FolderOpen, Globe2, Link2, ListVideo, LoaderCircle, Play, ShieldCheck, Sparkles, Video, X, Youtube } from "lucide-react";
 
 type Mode = "single" | "playlist";
 type Lang = "en" | "ar";
