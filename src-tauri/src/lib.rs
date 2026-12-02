@@ -235,8 +235,9 @@ pub async fn preview(app: AppHandle, url: String, mode: String) -> Result<Previe
 #[tauri::command]
 pub fn default_folder(app: AppHandle) -> String {
     app.path().download_dir().map(|p| p.to_string_lossy().to_string())
-        .or_else(|_| std::env::var("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads").to_string_lossy().to_string()))
-        .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().to_string())
+        .unwrap_or_else(|_| std::env::var("USERPROFILE")
+            .map(|p| PathBuf::from(p).join("Downloads").to_string_lossy().to_string())
+            .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().to_string()))
 }
 #[tauri::command]
 pub fn choose_folder() -> Option<String> {
