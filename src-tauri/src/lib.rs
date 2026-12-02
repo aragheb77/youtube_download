@@ -411,6 +411,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
             }
         }
     });
+    let app_err = app.clone();
     let err_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
         let mut captured = Vec::new();
