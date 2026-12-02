@@ -301,7 +301,8 @@ pub async fn download(app: AppHandle, state: State<'_, DownloadState>, request: 
     else { Err(format!("yt-dlp exited with code {:?}. Check the activity log.", status.code())) }
 }
 fn emit_output(app: &AppHandle, line: &str) {
-    if let Some(data) = line.strip_prefix("__CLIPNEST_PROGRESS__") {
+    if let Some(index) = line.find("__CLIPNEST_PROGRESS__") {
+        let data = &line[index + "__CLIPNEST_PROGRESS__".len()..];
         let p: Vec<&str> = data.split('|').collect();
         let _ = app.emit("download-progress", json!({
             "percent": p.first().unwrap_or(&"0%").trim().trim_end_matches('%').parse::<f64>().unwrap_or(0.0),
