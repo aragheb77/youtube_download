@@ -239,12 +239,16 @@ async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
     }
     // Add Deno: modern yt-dlp YouTube extraction requires a JS runtime.
     let deno_path = dir.join("deno.exe");
-    if force || executable_version(&deno_path, "--version").is_none() {
-        let release: Value = client.get("https://api.github.com/repos/denoland/deno/releases/latest")
-            .send().await.map_err(|e| format!("Could not check Deno release: {e}"))?
-            .error_for_status().map_err(|e| format!("Deno release server returned an error: {e}"))?
-            .json().await.map_err(|e| format!("Could not read Deno release metadata: {e}"))?;
-        let tag = release.get("tag_name").and_then(Value::as_str).ok_or("Deno release tag missing")?;
+    let deno_release: Value = client.get("https://api.github.com/repos/denoland/deno/releases/latest")
+        .send().await.map_err(|e| format!("Could not check Deno release: {e}"))?
+        .error_for_status().map_err(|e| format!("Deno release server returned an error: {e}"))?
+        .json().await.map_err(|e| format!("Could not read Deno release metadata: {e}"))?;
+    let deno_tag = deno_release.get("tag_name").and_then(Value::as_str).ok_or("Deno release tag missing")?;
+    let deno_current = executable_version(&deno_path, "--version").unwrap_or_default();
+    let deno_current_version = deno_current.split_whitespace().nth(1).unwrap_or("");
+    if force || deno_current_version != deno_tag.trim_start_matches('v') {
+        let release = &deno_release;
+        let tag = deno_tag;
         let asset_name = "deno-x86_64-pc-windows-msvc.zip";
         let asset = release.get("assets").and_then(Value::as_array)
             .and_then(|items| items.iter().find(|a| a.get("name").and_then(Value::as_str) == Some(asset_name)))
