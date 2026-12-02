@@ -398,11 +398,11 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         let mut buffer = Vec::new();
         loop {
             buffer.clear();
-            match reader.read_until(b'\\n', &mut buffer).await {
+            match reader.read_until(b'\n', &mut buffer).await {
                 Ok(0) => break,
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buffer);
-                    emit_output(&app_out, line.trim_end_matches(|ch| ch == '\\r' || ch == '\\n'));
+                    emit_output(&app_out, line.trim_end_matches(|ch| ch == '\r' || ch == '\n'));
                 }
                 Err(error) => {
                     let _ = app_out.emit("download-log", format!("stdout reader error: {error}"));
