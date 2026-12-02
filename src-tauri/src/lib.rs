@@ -158,9 +158,25 @@ async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
         let extract_for_worker = extract_dir.clone();
         tokio::task::spawn_blocking(move || sevenz_rust::decompress_file(&archive_for_worker, &extract_for_worker).map_err(|e| e.to_string()))
             .await.map_err(|e| format!("FFmpeg extraction task failed: {e}"))??;
+        let ffmpeg_source = find_file_recursive(&extract_dir, "ffmpeg.exe")
+            .ok_or("Verified FFmpeg archive did not contain ffmpeg.exe")?;
+        let ffmpeg_bin = ffmpeg_source.parent().ok_or("FFmpeg executable directory is missing")?.to_path_buf();
         for name in ["ffmpeg.exe", "ffprobe.exe"] {
-            let source = find_file_recursive(&extract_dir, name).ok_or_else(|| format!("Verified FFmpeg archive did not contain {name}"))?;
+            let source = ffmpeg_bin.join(name);
+            if !source.is_file() {
+                return Err(format!("Verified FFmpeg archive did not contain {name} beside ffmpeg.exe"));
+            }
             tokio::fs::copy(source, dir.join(name)).await.map_err(|e| e.to_string())?;
+        }
+        // Gyan's essentials package uses DLLs beside the executables. Keep
+        // those runtime dependencies in the same directory as the tools.
+        let mut entries = tokio::fs::read_dir(&ffmpeg_bin).await.map_err(|e| e.to_string())?;
+        while let Some(entry) = entries.next_entry().await.map_err(|e| e.to_string())? {
+            let source = entry.path();
+            if source.is_file() && source.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dll")) {
+                let destination = dir.join(entry.file_name());
+                tokio::fs::copy(source, destination).await.map_err(|e| e.to_string())?;
+            }
         }
         let _ = tokio::fs::remove_file(archive).await;
         let _ = tokio::fs::remove_dir_all(extract_dir).await;
@@ -200,6 +216,32 @@ async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
     }
     let _ = app.emit("tools-installed", true);
     Ok(())
+}
+fn validate_partial_range(start: Option<f64>, end: Option<f64>, duration: Option<f64>, playlist: bool) -> Result<(), String> {
+    if start.is_none() && end.is_none() { return Ok(()); }
+    if playlist { return Err("Partial download is available for single videos only.".into()); }
+    let (Some(start), Some(end)) = (start, end) else {
+        return Err("Enter both the start and end times for a partial download.".into());
+    };
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
+        return Err("The partial download range is invalid. End time must be after start time.".into());
+    }
+    let duration = duration.ok_or("Could not verify the video duration for partial download.")?;
+    if !duration.is_finite() || duration <= 0.0 || end > duration {
+        return Err(format!("The end time must not exceed the video duration ({duration:.1} seconds)."));
+    }
+    Ok(())
+}
+fn supports_partial_download(video: &Value, ffmpeg_available: bool) -> bool {
+    ffmpeg_available
+        && video.get("duration").and_then(Value::as_f64).is_some_and(|d| d > 1.0)
+        && video.get("formats").and_then(Value::as_array).is_some_and(|formats| formats.iter().any(|f| {
+            let protocol = f.get("protocol").and_then(Value::as_str).unwrap_or("");
+            let url_ok = f.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"));
+            let has_media = f.get("vcodec").and_then(Value::as_str).is_some_and(|v| v != "none")
+                || f.get("acodec").and_then(Value::as_str).is_some_and(|a| a != "none");
+            url_ok && has_media && matches!(protocol, "http" | "https")
+        }))
 }
 fn validate_url(url: &str) -> Result<(), String> {
     let u = url.trim().to_lowercase();
@@ -306,19 +348,10 @@ async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewRes
         }
     }).collect();
     let sizes = estimate_sizes(&video, if want_list { &raw_entries } else { &[] });
-    // Keep partial download conservative: only expose it when yt-dlp provides
-    // an actual direct HTTP(S) media URL and FFmpeg is available. HLS/DASH
-    // are intentionally omitted here until source-specific section tests pass.
+    // Keep partial download conservative and share the same capability rule
+    // with the command handler so the UI cannot bypass backend validation.
     let partial_download_supported = !is_playlist
-        && video.get("duration").and_then(Value::as_f64).is_some_and(|d| d > 1.0)
-        && video.get("formats").and_then(Value::as_array).is_some_and(|formats| formats.iter().any(|f| {
-            let protocol = f.get("protocol").and_then(Value::as_str).unwrap_or("");
-            let url_ok = f.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"));
-            let has_video_or_audio = f.get("vcodec").and_then(Value::as_str).is_some_and(|v| v != "none")
-                || f.get("acodec").and_then(Value::as_str).is_some_and(|a| a != "none");
-            url_ok && has_video_or_audio && matches!(protocol, "http" | "https")
-        }))
-        && tool_path(&app, "ffmpeg.exe").is_ok();
+        && supports_partial_download(&video, tool_path(&app, "ffmpeg.exe").is_ok());
     Ok(PreviewResult {
         title: video.get("title").and_then(Value::as_str).unwrap_or("Video").to_string(),
         channel: video.get("channel").or_else(|| video.get("uploader")).and_then(Value::as_str).unwrap_or("").to_string(),
@@ -345,14 +378,20 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     validate_url(&request.url)?;
     let playlist = request.mode == "playlist";
     if playlist && !request.url.contains("list=") { return Err("This URL does not contain a playlist.".into()); }
-    if request.start_seconds.is_some() || request.end_seconds.is_some() {
-        if playlist { return Err("Partial download is available for single videos only.".into()); }
-        let (Some(start), Some(end)) = (request.start_seconds, request.end_seconds) else {
-            return Err("Enter both the start and end times for a partial download.".into());
-        };
-        if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
-            return Err("The partial download range is invalid. End time must be after start time.".into());
+    let has_partial_range = request.start_seconds.is_some() || request.end_seconds.is_some();
+    if has_partial_range {
+        // Re-fetch authoritative metadata here: frontend validation is only a
+        // usability aid and must never be trusted as the duration boundary.
+        let metadata = json_from_yt(&app, &request.url, false).await?;
+        if !supports_partial_download(&metadata, tool_path(&app, "ffmpeg.exe").is_ok()) {
+            return Err("Partial download is not supported for this video source.".into());
         }
+        validate_partial_range(
+            request.start_seconds,
+            request.end_seconds,
+            metadata.get("duration").and_then(Value::as_f64),
+            playlist,
+        )?;
     }
     state.cancelled.store(false, Ordering::SeqCst);
     let exe = tool_path(&app, "yt-dlp.exe")?;
@@ -442,7 +481,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     else {
         let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
         if detail.is_empty() { Err(format!("yt-dlp failed (exit code {:?}). Check your connection, video availability, or yt-dlp version.", status.code())) }
-        else { Err(format!("yt-dlp failed (exit code {:?}):\\n{}", status.code(), detail)) }
+        else { Err(format!("yt-dlp failed (exit code {:?}):\n{}", status.code(), detail)) }
     }
 }
 fn emit_output(app: &AppHandle, line: &str) {
@@ -494,6 +533,27 @@ mod tests {
         assert!(validate_url("https://youtube.com/playlist?list=abc").is_ok());
         assert!(validate_url("https://example.com/watch?v=abc").is_err());
         assert!(validate_url("file:///C:/private.txt").is_err());
+    }
+    #[test]
+    fn partial_ranges_require_finite_ordered_times_within_duration() {
+        assert!(validate_partial_range(Some(0.0), Some(10.0), Some(10.0), false).is_ok());
+        assert!(validate_partial_range(Some(10.0), Some(10.0), Some(20.0), false).is_err());
+        assert!(validate_partial_range(Some(-1.0), Some(5.0), Some(20.0), false).is_err());
+        assert!(validate_partial_range(Some(f64::NAN), Some(5.0), Some(20.0), false).is_err());
+        assert!(validate_partial_range(Some(0.0), Some(21.0), Some(20.0), false).is_err());
+        assert!(validate_partial_range(Some(0.0), None, Some(20.0), false).is_err());
+        assert!(validate_partial_range(Some(0.0), Some(5.0), Some(20.0), true).is_err());
+        assert!(validate_partial_range(None, None, None, false).is_ok());
+    }
+    #[test]
+    fn partial_download_capability_requires_direct_media_and_ffmpeg() {
+        let video = json!({"duration": 30, "formats": [{
+            "protocol":"https", "url":"https://media.example/video", "vcodec":"avc1", "acodec":"none"
+        }]});
+        assert!(supports_partial_download(&video, true));
+        assert!(!supports_partial_download(&video, false));
+        let hls = json!({"duration":30,"formats":[{"protocol":"m3u8_native","url":"https://media.example/list.m3u8","vcodec":"avc1"}]});
+        assert!(!supports_partial_download(&hls, true));
     }
     #[test]
     fn official_checksum_manifest_parser_finds_exact_tool() {
