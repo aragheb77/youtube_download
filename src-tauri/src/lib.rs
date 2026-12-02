@@ -73,30 +73,71 @@ fn expected_hash(checksums: &str, filename: &str) -> Result<String, String> {
         .map(|hash| hash.to_ascii_lowercase())
         .ok_or_else(|| format!("No SHA-256 checksum found for {filename}"))
 }
+async fn atomic_replace_file(staged: &PathBuf, destination: &PathBuf) -> Result<(), String> {
+    let name = destination.file_name().and_then(|n| n.to_str()).ok_or("Invalid destination filename")?;
+    let backup = destination.with_file_name(format!("{name}.{}.backup", std::process::id()));
+    let _ = tokio::fs::remove_file(&backup).await;
+    let had_previous = tokio::fs::metadata(destination).await.is_ok();
+    if had_previous {
+        tokio::fs::rename(destination, &backup).await
+            .map_err(|e| format!("Could not preserve the existing {}: {e}", name))?;
+    }
+    if let Err(error) = tokio::fs::rename(staged, destination).await {
+        if had_previous {
+            let _ = tokio::fs::rename(&backup, destination).await;
+        }
+        return Err(format!("Could not activate the verified {}: {error}", name));
+    }
+    if had_previous { let _ = tokio::fs::remove_file(backup).await; }
+    Ok(())
+}
+async fn atomic_copy_file(source: &PathBuf, destination: &PathBuf) -> Result<(), String> {
+    let name = destination.file_name().and_then(|n| n.to_str()).ok_or("Invalid destination filename")?;
+    let staged = destination.with_file_name(format!("{name}.{}.staged", std::process::id()));
+    tokio::fs::copy(source, &staged).await.map_err(|e| format!("Could not stage {}: {e}", name))?;
+    atomic_replace_file(&staged, destination).await
+}
 async fn download_verified(app: &AppHandle, client: &reqwest::Client, url: &str, path: &PathBuf, expected: &str, stage: &str) -> Result<(), String> {
     let response = client.get(url).send().await.map_err(|e| format!("Download failed: {e}"))?
         .error_for_status().map_err(|e| format!("Download server returned an error: {e}"))?;
     let total = response.content_length().unwrap_or(0);
     let mut stream = response.bytes_stream();
-    let mut file = File::create(path).await.map_err(|e| e.to_string())?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid download filename")?;
+    let staged = path.with_file_name(format!("{name}.{}.part", std::process::id()));
+    let mut file = File::create(&staged).await.map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut downloaded = 0_u64;
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("Download interrupted: {e}"))?;
-        file.write_all(&bytes).await.map_err(|e| e.to_string())?;
+        let bytes = match chunk {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&staged).await;
+                return Err(format!("Download interrupted: {error}"));
+            }
+        };
+        if let Err(error) = file.write_all(&bytes).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&staged).await;
+            return Err(format!("Could not write downloaded {stage}: {error}"));
+        }
         hasher.update(&bytes);
         downloaded += bytes.len() as u64;
         let percent = if total > 0 { downloaded as f64 * 100.0 / total as f64 } else { 0.0 };
         let _ = app.emit("tools-progress", json!({"stage":stage,"percent":percent,"downloaded":downloaded,"total":total}));
     }
-    file.flush().await.map_err(|e| e.to_string())?;
+    if let Err(error) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&staged).await;
+        return Err(format!("Could not flush downloaded {stage}: {error}"));
+    }
     drop(file);
     let actual = format!("{:x}", hasher.finalize());
     if actual != expected {
-        let _ = tokio::fs::remove_file(path).await;
-        return Err(format!("SHA-256 verification failed for {stage}. The downloaded file was rejected."));
+        let _ = tokio::fs::remove_file(&staged).await;
+        return Err(format!("SHA-256 verification failed for {stage}. The existing installed file was preserved."));
     }
-    Ok(())
+    atomic_replace_file(&staged, path).await
 }
 fn find_file_recursive(root: &PathBuf, filename: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(root).ok()?;
@@ -166,7 +207,7 @@ async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
             if !source.is_file() {
                 return Err(format!("Verified FFmpeg archive did not contain {name} beside ffmpeg.exe"));
             }
-            tokio::fs::copy(source, dir.join(name)).await.map_err(|e| e.to_string())?;
+            atomic_copy_file(&source, &dir.join(name)).await?;
         }
         // Gyan's essentials package uses DLLs beside the executables. Keep
         // those runtime dependencies in the same directory as the tools.
@@ -175,7 +216,7 @@ async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
             let source = entry.path();
             if source.is_file() && source.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dll")) {
                 let destination = dir.join(entry.file_name());
-                tokio::fs::copy(source, destination).await.map_err(|e| e.to_string())?;
+                atomic_copy_file(&source, &destination).await?;
             }
         }
         let _ = tokio::fs::remove_file(archive).await;
@@ -201,14 +242,17 @@ async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
         download_verified(&app, &client, asset_url, &archive, &hash, "Deno runtime").await?;
         let archive_copy = archive.clone();
         let destination = deno_path.clone();
-        tokio::task::spawn_blocking(move || {
+        let staged_deno = tokio::task::spawn_blocking(move || {
             let file = std::fs::File::open(archive_copy).map_err(|e| e.to_string())?;
             let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
             let mut source = zip.by_name("deno.exe").map_err(|e| e.to_string())?;
-            let mut target = std::fs::File::create(destination).map_err(|e| e.to_string())?;
+            let staged = destination.with_file_name(format!("deno.exe.{}.staged", std::process::id()));
+            let mut target = std::fs::File::create(&staged).map_err(|e| e.to_string())?;
             std::io::copy(&mut source, &mut target).map_err(|e| e.to_string())?;
-            Ok::<(), String>(())
+            target.sync_all().map_err(|e| e.to_string())?;
+            Ok::<(), String>(staged)
         }).await.map_err(|e| format!("Deno extraction task failed: {e}"))??;
+        atomic_replace_file(&staged_deno, &deno_path).await?;
         let _ = tokio::fs::remove_file(archive).await;
         if executable_version(&deno_path, "--version").is_none() {
             return Err("Deno installation failed its executable check.".into());
