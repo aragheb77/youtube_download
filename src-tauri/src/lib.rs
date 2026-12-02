@@ -76,7 +76,15 @@ fn expected_hash(checksums: &str, filename: &str) -> Result<String, String> {
 async fn atomic_replace_file(staged: &PathBuf, destination: &PathBuf) -> Result<(), String> {
     let name = destination.file_name().and_then(|n| n.to_str()).ok_or("Invalid destination filename")?;
     let backup = destination.with_file_name(format!("{name}.{}.backup", std::process::id()));
-    let _ = tokio::fs::remove_file(&backup).await;
+    let had_previous = tokio::fs::metadata(destination).await.is_ok();
+    if !had_previous && tokio::fs::metadata(&backup).await.is_ok() {
+        // Recover a previous version if the app was interrupted between the
+        // backup rename and activation of the staged executable.
+        tokio::fs::rename(&backup, destination).await
+            .map_err(|e| format!("Could not recover the previous {}: {e}", name))?;
+    } else if had_previous {
+        let _ = tokio::fs::remove_file(&backup).await;
+    }
     let had_previous = tokio::fs::metadata(destination).await.is_ok();
     if had_previous {
         tokio::fs::rename(destination, &backup).await
@@ -301,6 +309,8 @@ async fn json_from_yt(app: &AppHandle, url: &str, playlist: bool) -> Result<Valu
     cmd.args(["--dump-single-json", "--skip-download", "--no-warnings", "--no-progress", "--ignore-errors"]);
     let deno = tool_path(app, "deno.exe")?;
     cmd.arg("--js-runtimes").arg(format!("deno:{}", deno.display()));
+    cmd.arg("--remote-components").arg("ejs:github");
+    cmd.arg("--remote-components").arg("ejs:github");
     if playlist { cmd.arg("--flat-playlist"); } else { cmd.arg("--no-playlist"); }
     cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let output = timeout(Duration::from_secs(75), cmd.output()).await
