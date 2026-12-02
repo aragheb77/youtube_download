@@ -826,7 +826,7 @@ class DownloaderApp:
             try:
                 stat = path.stat()
                 old = before.get(str(path.resolve()))
-                if old is None or stat.st_mtime >= started_at - 2 or old != (stat.st_mtime, stat.st_size):
+                if old is None or old != (stat.st_mtime, stat.st_size):
                     self.final_downloaded_paths.add(str(path))
             except OSError:
                 continue
