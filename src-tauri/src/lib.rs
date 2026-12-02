@@ -24,7 +24,8 @@ pub struct DownloadRequest {
 
 fn tool_path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
     let base = app.path().resource_dir().map_err(|e| e.to_string())?;
-    for p in [base.join(name), base.join("resources").join(name), base.join("tools").join(name)] {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    for p in [base.join(name), base.join("resources").join(name), base.join("tools").join(name), cwd.join("tools").join(name), cwd.join("src-tauri").join("tools").join(name)] {
         if p.exists() { return Ok(p); }
     }
     Err(format!("Missing bundled tool: {name}"))
@@ -156,7 +157,7 @@ pub async fn download(app: AppHandle, state: State<'_, DownloadState>, request: 
         "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
         .arg(ffmpeg.parent().unwrap_or(&ffmpeg))
         .arg("--output").arg(template).arg("--paths").arg(&folder);
-    if playlist { cmd.arg("--yes-playlist"); } else { cmd.arg("--no-playlist"); }
+    if playlist { cmd.args(["--yes-playlist", "--ignore-errors"]); } else { cmd.arg("--no-playlist"); }
     if request.quality == "MP3" {
         cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]);
     } else {
