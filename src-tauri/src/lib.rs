@@ -24,6 +24,29 @@ pub struct DownloadRequest {
     playlist_folder: bool, numbering: bool,
 }
 
+#[cfg(windows)]
+fn hide_console(cmd: &mut Command) { cmd.creation_flags(0x08000000); }
+#[cfg(not(windows))]
+fn hide_console(_cmd: &mut Command) {}
+
+fn executable_version(path: &PathBuf, version_flag: &str) -> Option<String> {
+    let mut cmd = std::process::Command::new(path);
+    cmd.arg(version_flag);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() { return None; }
+    let version_text = if output.stdout.is_empty() {
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    } else {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    version_text.lines().next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 fn tools_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("tools"))
 }
@@ -89,7 +112,9 @@ fn find_file_recursive(root: &PathBuf, filename: &str) -> Option<PathBuf> {
 #[tauri::command]
 fn tools_status(app: AppHandle) -> Result<bool, String> {
     let dir = tools_dir(&app)?;
-    Ok(["yt-dlp.exe","ffmpeg.exe","ffprobe.exe"].iter().all(|name| dir.join(name).is_file()))
+    Ok(executable_version(&dir.join("yt-dlp.exe"), "--version").is_some()
+        && executable_version(&dir.join("ffmpeg.exe"), "-version").is_some()
+        && executable_version(&dir.join("ffprobe.exe"), "-version").is_some())
 }
 #[tauri::command]
 async fn install_tools(app: AppHandle) -> Result<(), String> {
@@ -101,32 +126,42 @@ async fn install_tools(app: AppHandle) -> Result<(), String> {
         .json().await.map_err(|e| format!("Could not read yt-dlp release metadata: {e}"))?;
     let tag = release.get("tag_name").and_then(Value::as_str).ok_or("yt-dlp release tag missing")?;
     let base = format!("https://github.com/yt-dlp/yt-dlp/releases/download/{tag}");
-    let sums = fetch_text(&client, &format!("{base}/SHA2-256SUMS")).await?;
-    let yt_hash = expected_hash(&sums, "yt-dlp.exe")?;
-    download_verified(&app, &client, &format!("{base}/yt-dlp.exe"), &dir.join("yt-dlp.exe"), &yt_hash, "yt-dlp").await?;
+    let yt_path = dir.join("yt-dlp.exe");
+    let yt_current = executable_version(&yt_path, "--version").unwrap_or_default();
+    if yt_current.trim() != tag {
+        let sums = fetch_text(&client, &format!("{base}/SHA2-256SUMS")).await?;
+        let yt_hash = expected_hash(&sums, "yt-dlp.exe")?;
+        download_verified(&app, &client, &format!("{base}/yt-dlp.exe"), &yt_path, &yt_hash, "yt-dlp").await?;
+    }
 
     let ff_version = fetch_text(&client, "https://www.gyan.dev/ffmpeg/builds/release-version").await?.trim().to_string();
     if ff_version.is_empty() || !ff_version.chars().all(|c| c.is_ascii_digit() || c == '.') { return Err("FFmpeg version metadata was invalid.".into()); }
     let ff_filename = format!("ffmpeg-{ff_version}-essentials_build.7z");
     let ff_base = "https://www.gyan.dev/ffmpeg/builds/packages";
     let ff_url = format!("{ff_base}/{ff_filename}");
-    let ff_sums = fetch_text(&client, &format!("{ff_url}.sha256")).await?;
-    let ff_hash = ff_sums.split_whitespace().next().ok_or("FFmpeg checksum is missing")?.to_ascii_lowercase();
-    let archive = dir.join("ffmpeg-essentials.7z");
-    download_verified(&app, &client, &ff_url, &archive, &ff_hash, "FFmpeg archive").await?;
-    let _ = app.emit("tools-progress", json!({"stage":"Extracting FFmpeg","percent":0.0}));
-    let extract_dir = dir.join("ffmpeg-extract");
-    let _ = tokio::fs::remove_dir_all(&extract_dir).await;
-    let archive_for_worker = archive.clone();
-    let extract_for_worker = extract_dir.clone();
-    tokio::task::spawn_blocking(move || sevenz_rust::decompress_file(&archive_for_worker, &extract_for_worker).map_err(|e| e.to_string()))
-        .await.map_err(|e| format!("FFmpeg extraction task failed: {e}"))??;
-    for name in ["ffmpeg.exe", "ffprobe.exe"] {
-        let source = find_file_recursive(&extract_dir, name).ok_or_else(|| format!("Verified FFmpeg archive did not contain {name}"))?;
-        tokio::fs::copy(source, dir.join(name)).await.map_err(|e| e.to_string())?;
+    let ffmpeg_path = dir.join("ffmpeg.exe");
+    let ffprobe_path = dir.join("ffprobe.exe");
+    let ff_current = executable_version(&ffmpeg_path, "-version").unwrap_or_default();
+    let probe_current = executable_version(&ffprobe_path, "-version").unwrap_or_default();
+    if !ff_current.contains(&ff_version) || !probe_current.contains(&ff_version) {
+        let ff_sums = fetch_text(&client, &format!("{ff_url}.sha256")).await?;
+        let ff_hash = ff_sums.split_whitespace().next().ok_or("FFmpeg checksum is missing")?.to_ascii_lowercase();
+        let archive = dir.join("ffmpeg-essentials.7z");
+        download_verified(&app, &client, &ff_url, &archive, &ff_hash, "FFmpeg archive").await?;
+        let _ = app.emit("tools-progress", json!({"stage":"Extracting FFmpeg","percent":0.0}));
+        let extract_dir = dir.join("ffmpeg-extract");
+        let _ = tokio::fs::remove_dir_all(&extract_dir).await;
+        let archive_for_worker = archive.clone();
+        let extract_for_worker = extract_dir.clone();
+        tokio::task::spawn_blocking(move || sevenz_rust::decompress_file(&archive_for_worker, &extract_for_worker).map_err(|e| e.to_string()))
+            .await.map_err(|e| format!("FFmpeg extraction task failed: {e}"))??;
+        for name in ["ffmpeg.exe", "ffprobe.exe"] {
+            let source = find_file_recursive(&extract_dir, name).ok_or_else(|| format!("Verified FFmpeg archive did not contain {name}"))?;
+            tokio::fs::copy(source, dir.join(name)).await.map_err(|e| e.to_string())?;
+        }
+        let _ = tokio::fs::remove_file(archive).await;
+        let _ = tokio::fs::remove_dir_all(extract_dir).await;
     }
-    let _ = tokio::fs::remove_file(archive).await;
-    let _ = tokio::fs::remove_dir_all(extract_dir).await;
     let _ = app.emit("tools-installed", true);
     Ok(())
 }
@@ -140,6 +175,7 @@ fn validate_url(url: &str) -> Result<(), String> {
 async fn json_from_yt(app: &AppHandle, url: &str, playlist: bool) -> Result<Value, String> {
     let exe = tool_path(app, "yt-dlp.exe")?;
     let mut cmd = Command::new(exe);
+    hide_console(&mut cmd);
     cmd.args(["--dump-single-json", "--skip-download", "--no-warnings", "--no-progress", "--ignore-errors"]);
     if playlist { cmd.arg("--flat-playlist"); } else { cmd.arg("--no-playlist"); }
     cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -231,7 +267,7 @@ async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewRes
             url: video_url(e),
         }
     }).collect();
-    let sizes = estimate_sizes(&video, &raw_entries);
+    let sizes = estimate_sizes(&video, if want_list { &raw_entries } else { &[] });
     Ok(PreviewResult {
         title: video.get("title").and_then(Value::as_str).unwrap_or("Video").to_string(),
         channel: video.get("channel").or_else(|| video.get("uploader")).and_then(Value::as_str).unwrap_or("").to_string(),
@@ -269,6 +305,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         "%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s"
     } else { "%(title).150B [%(id)s].%(ext)s" };
     let mut cmd = Command::new(exe);
+    hide_console(&mut cmd);
     cmd.args(["--newline", "--no-color", "--windows-filenames", "--continue", "--retries", "3",
         "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
         .arg(ffmpeg.parent().unwrap_or(&ffmpeg))
@@ -300,7 +337,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
     if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
     if status.success() { let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy()})); Ok(()) }
-    else { Err(format!("yt-dlp exited with code {:?}. Check the activity log.", status.code())) }
+    else { Err(format!("yt-dlp exited with code {:?}.", status.code())) }
 }
 fn emit_output(app: &AppHandle, line: &str) {
     if let Some(index) = line.find("__CLIPNEST_PROGRESS__") {
@@ -317,7 +354,9 @@ async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> 
     state.cancelled.store(true, Ordering::SeqCst);
     let pid = *state.pid.lock().map_err(|_| "Process state is unavailable.")?;
     if let Some(pid) = pid {
-        let status = Command::new("taskkill.exe").args(["/PID", &pid.to_string(), "/T", "/F"]).status().await
+        let mut cmd = Command::new("taskkill.exe");
+        hide_console(&mut cmd);
+        let status = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status().await
             .map_err(|e| format!("Could not stop download: {e}"))?;
         if !status.success() { return Err("Windows could not stop the download process.".into()); }
     }
@@ -366,6 +405,16 @@ mod tests {
     fn flat_playlist_ids_resolve_to_watch_urls() {
         let item = json!({"id":"abcdefghijk","title":"Test"});
         assert_eq!(video_url(&item), "https://www.youtube.com/watch?v=abcdefghijk");
+    }
+    #[test]
+    fn single_mode_estimates_use_only_the_first_video_duration() {
+        let video = json!({"duration": 60, "formats":[{"height":720,"vcodec":"avc1","tbr":1000}]});
+        let playlist_entries = vec![json!({"duration":60}),json!({"duration":120})];
+        let single_sizes = estimate_sizes(&video, &[]);
+        let playlist_sizes = estimate_sizes(&video, &playlist_entries);
+        assert_eq!(single_sizes["720p"]["bytes"].as_u64(), Some(8_700_000));
+        assert_eq!(playlist_sizes["720p"]["bytes"].as_u64(), Some(26_100_000));
+        assert_eq!(single_sizes["MP3"]["bytes"].as_u64(), Some(1_440_000));
     }
     #[test]
     fn playlist_estimates_are_based_on_all_durations_and_marked_approximate() {
