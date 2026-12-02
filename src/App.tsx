@@ -35,7 +35,8 @@ export default function App() {
   },[]);
   useEffect(()=>{ const value=url.trim(); if(!value){setPreview(null);setPreviewError("");setPreviewBusy(false);return;}
     if(!validUrl){setPreview(null);setPreviewError("");setPreviewBusy(false);return;}
-    let live=true; const timer=window.setTimeout(()=>{setPreviewBusy(true);setPreviewError("");setPreview(null);
+    setPreview(null);setPreviewBusy(true);setPreviewError("");
+    let live=true; const timer=window.setTimeout(()=>{
       invoke<Preview>("preview",{url:value,mode}).then(data=>{if(live){setPreview(data);setPreviewBusy(false);}}).catch(err=>{if(live){setPreviewError(String(err));setPreviewBusy(false);}});
     },450);
     return ()=>{live=false;window.clearTimeout(timer);};
