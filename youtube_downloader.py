@@ -277,8 +277,7 @@ class DownloaderApp:
             self.playlist_options.pack(fill="x", pady=(13, 0))
         else:
             self.playlist_options.pack_forget()
-        if self.preview_info is not None:
-            self._refresh_size_labels()
+        self._refresh_size_labels()
         url = self.url_var.get().strip()
         if url and not self.busy:
             self._url_changed()
