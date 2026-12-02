@@ -5,6 +5,7 @@ on:
   pull_request:
     branches:
       - main
+      - fix-duplicate-video-output
   push:
     tags:
       - "v*"
