@@ -16,7 +16,7 @@ const fmtSize = (n?:number) => !n || n <= 0 ? "—" : n >= 1024**3 ? (n/1024**3)
 const fmtDuration = (s?:number) => { if (!s || !Number.isFinite(s)) return "—"; const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),sec=Math.floor(s%60); return h ? `${h}:${String(m).padStart(2,"0")}:${String(sec).padStart(2,"0")}` : `${m}:${String(sec).padStart(2,"0")}`; };
 
 export default function App() {
-  const [lang,setLang]=useState<Lang>("en"), [mode,setMode]=useState<Mode>("single");
+  const [lang,setLang]=useState<Lang>(navigator.language.toLowerCase().startsWith("ar")?"ar":"en"), [mode,setMode]=useState<Mode>("single");
   const [url,setUrl]=useState(""), [preview,setPreview]=useState<Preview|null>(null), [previewBusy,setPreviewBusy]=useState(false), [previewError,setPreviewError]=useState("");
   const [quality,setQuality]=useState("Best"), [folder,setFolder]=useState(""), [playlistFolder,setPlaylistFolder]=useState(true), [numbering,setNumbering]=useState(true);
   const [busy,setBusy]=useState(false), [progress,setProgress]=useState(0), [speed,setSpeed]=useState(""), [eta,setEta]=useState(""), [logs,setLogs]=useState<string[]>([]);
