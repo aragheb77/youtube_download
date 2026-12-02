@@ -35,6 +35,11 @@ jobs:
         run: npm install
       - name: Generate Windows app icons
         run: npx tauri icon assets/clipnest.svg
+      - name: Install 7-Zip for verified FFmpeg extraction
+        run: choco install 7zip -y --no-progress
+      - name: Prepare and verify bundled download tools
+        shell: pwsh
+        run: ./scripts/prepare-bundled-tools.ps1
       - name: Build frontend
         run: npm run build
       - name: Format Rust source
