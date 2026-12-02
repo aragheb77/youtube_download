@@ -591,6 +591,34 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn atomic_replace_restores_previous_file_when_activation_fails() {
+        let root = std::env::temp_dir().join(format!("clipnest-atomic-rollback-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&root).await;
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        let destination = root.join("tool.exe");
+        let backup = root.join("tool.exe.backup");
+        let missing_stage = root.join("missing.stage");
+        tokio::fs::write(&backup, b"previous").await.unwrap();
+        assert!(atomic_replace_file(&missing_stage, &destination).await.is_err());
+        assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"previous");
+        assert!(!tokio::fs::try_exists(&backup).await.unwrap());
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+    #[tokio::test]
+    async fn atomic_replace_activates_verified_file_and_removes_backup() {
+        let root = std::env::temp_dir().join(format!("clipnest-atomic-commit-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&root).await;
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        let destination = root.join("tool.exe");
+        let staged = root.join("tool.exe.staged");
+        tokio::fs::write(&destination, b"previous").await.unwrap();
+        tokio::fs::write(&staged, b"verified").await.unwrap();
+        atomic_replace_file(&staged, &destination).await.unwrap();
+        assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"verified");
+        assert!(!tokio::fs::try_exists(&root.join("tool.exe.backup")).await.unwrap());
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
     #[test]
     fn only_supported_youtube_hosts_are_accepted() {
         assert!(validate_url("https://www.youtube.com/watch?v=abc").is_ok());
