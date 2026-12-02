@@ -37,8 +37,8 @@ jobs:
         run: npx tauri icon assets/clipnest.svg
       - name: Build frontend
         run: npm run build
-      - name: Format Rust source
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml
+      - name: Verify Rust formatting
+        run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Validate installer PowerShell script syntax
