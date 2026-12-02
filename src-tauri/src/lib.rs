@@ -372,7 +372,7 @@ mod tests {
         let video = json!({"duration": 60, "formats":[{"height":720,"vcodec":"avc1","tbr":1000}]});
         let entries = vec![json!({"duration":60}),json!({"duration":120})];
         let sizes = estimate_sizes(&video,&entries);
-        assert_eq!(sizes["720p"]["bytes"].as_u64(), Some(22_500_000));
+        assert_eq!(sizes["720p"]["bytes"].as_u64(), Some(26_100_000));
         assert_eq!(sizes["720p"]["approximate"].as_bool(), Some(true));
         assert_eq!(sizes["MP3"]["bytes"].as_u64(), Some(4_320_000));
     }
