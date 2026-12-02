@@ -25,7 +25,7 @@ export default function App() {
   const selectedSize=preview?.sizes?.[quality]?.bytes;
   const sizeMap=preview?.sizes||{};
   const validUrl=/^https:\/\/(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(url.trim());
-  useEffect(()=>{ invoke<string|null>("choose_folder").then(v=>v&&setFolder(v)).catch(()=>{}); },[]);
+  useEffect(()=>{ invoke<string>("default_folder").then(v=>setFolder(v)).catch(()=>{}); },[]);
   useEffect(()=>{ let unlisten: (()=>void)[]=[]; let mounted=true;
     Promise.all([
       listen<any>("download-progress",e=>{if(!mounted)return;setProgress(Math.min(100,Math.max(0,e.payload.percent||0)));setSpeed(e.payload.speed||"");setEta(e.payload.eta||"");}),
@@ -50,7 +50,7 @@ export default function App() {
     setBusy(true);setProgress(0);setSpeed("");setEta("");setLogs([]);setPreviewError("");
     try{await invoke("download",{request:{url:url.trim(),mode,quality,folder,playlistFolder:mode==="playlist"&&playlistFolder,numbering:mode==="playlist"&&numbering}});
       setCompletedFolder(folder);setCompleted(true);
-    }catch(e){setPreviewError(String(e));setLogs(prev=>[...prev,String(e)]);}
+    }catch(e){const message=String(e);if(message.toLowerCase().includes("cancelled")){setLogs(prev=>[...prev,"Download stopped."]);}else{setPreviewError(message);setLogs(prev=>[...prev,message]);}}
     finally{setBusy(false);}
   }
   async function cancel(){if(!window.confirm(text.confirmCancel))return;try{await invoke("cancel_download");}catch(e){setLogs(prev=>[...prev,String(e)]);}}
