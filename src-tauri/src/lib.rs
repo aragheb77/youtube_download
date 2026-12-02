@@ -87,12 +87,12 @@ fn find_file_recursive(root: &PathBuf, filename: &str) -> Option<PathBuf> {
     None
 }
 #[tauri::command]
-pub fn tools_status(app: AppHandle) -> Result<bool, String> {
+fn tools_status(app: AppHandle) -> Result<bool, String> {
     let dir = tools_dir(&app)?;
     Ok(["yt-dlp.exe","ffmpeg.exe","ffprobe.exe"].iter().all(|name| dir.join(name).is_file()))
 }
 #[tauri::command]
-pub async fn install_tools(app: AppHandle) -> Result<(), String> {
+async fn install_tools(app: AppHandle) -> Result<(), String> {
     let dir = tools_dir(&app)?;
     tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
     let client = reqwest::Client::builder().user_agent("ClipNest/2.0").timeout(Duration::from_secs(600)).build().map_err(|e| e.to_string())?;
@@ -213,7 +213,7 @@ fn estimate_sizes(info: &Value, entries: &[Value]) -> Value {
     Value::Object(sizes)
 }
 #[tauri::command]
-pub async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewResult, String> {
+async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewResult, String> {
     validate_url(&url)?;
     let want_list = mode == "playlist";
     let meta = json_from_yt(&app, &url, want_list).await?;
@@ -242,18 +242,18 @@ pub async fn preview(app: AppHandle, url: String, mode: String) -> Result<Previe
     })
 }
 #[tauri::command]
-pub fn default_folder(app: AppHandle) -> String {
+fn default_folder(app: AppHandle) -> String {
     app.path().download_dir().map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| std::env::var("USERPROFILE")
             .map(|p| PathBuf::from(p).join("Downloads").to_string_lossy().to_string())
             .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().to_string()))
 }
 #[tauri::command]
-pub fn choose_folder() -> Option<String> {
+fn choose_folder() -> Option<String> {
     rfd::FileDialog::new().set_title("Choose download folder").pick_folder().map(|p| p.to_string_lossy().to_string())
 }
 #[tauri::command]
-pub async fn download(app: AppHandle, state: State<'_, DownloadState>, request: DownloadRequest) -> Result<(), String> {
+async fn download(app: AppHandle, state: State<'_, DownloadState>, request: DownloadRequest) -> Result<(), String> {
     validate_url(&request.url)?;
     let playlist = request.mode == "playlist";
     if playlist && !request.url.contains("list=") { return Err("This URL does not contain a playlist.".into()); }
@@ -313,7 +313,7 @@ fn emit_output(app: &AppHandle, line: &str) {
     } else if !line.trim().is_empty() { let _ = app.emit("download-log", line.to_string()); }
 }
 #[tauri::command]
-pub async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> {
+async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> {
     state.cancelled.store(true, Ordering::SeqCst);
     let pid = *state.pid.lock().map_err(|_| "Process state is unavailable.")?;
     if let Some(pid) = pid {
@@ -324,7 +324,7 @@ pub async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), Stri
     Ok(())
 }
 #[tauri::command]
-pub fn reveal_path(path: String) -> Result<(), String> {
+fn reveal_path(path: String) -> Result<(), String> {
     let p = PathBuf::from(path);
     if p.is_file() {
         Command::new("explorer.exe").arg("/select,").arg(p).spawn().map_err(|e| e.to_string())?;
