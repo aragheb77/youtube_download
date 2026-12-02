@@ -167,10 +167,10 @@ fn video_url(entry: &Value) -> String {
 }
 fn video_format_selector(quality: &str) -> &'static str {
     match quality {
-        "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
-        "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]",
-        "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]",
-        "360p" => "bestvideo[height<=360]+bestaudio/best[height<=360]",
+        "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
+        "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best",
+        "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]/bestvideo+bestaudio/best",
+        "360p" => "bestvideo[height<=360]+bestaudio/best[height<=360]/bestvideo+bestaudio/best",
         _ => "bestvideo+bestaudio/best",
     }
 }
@@ -358,7 +358,7 @@ mod tests {
     }
     #[test]
     fn format_selectors_merge_video_and_audio_without_bv_star() {
-        assert_eq!(video_format_selector("720p"), "bestvideo[height<=720]+bestaudio/best[height<=720]");
+        assert_eq!(video_format_selector("720p"), "bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best");
         assert_eq!(video_format_selector("Best"), "bestvideo+bestaudio/best");
         assert!(!video_format_selector("1080p").contains("bv*"));
     }
