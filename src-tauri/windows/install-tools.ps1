@@ -93,7 +93,9 @@ function Install-ToolSet {
     foreach ($name in $names) {
       $old = Join-Path $toolsDir $name
       $saved = Join-Path $backup $name
-      if (Test-Path $saved) { Remove-Item $old -Force -ErrorAction SilentlyContinue; Move-Item $saved $old -Force }
+      # Remove newly installed files even when no previous version existed.
+      Remove-Item $old -Force -ErrorAction SilentlyContinue
+      if (Test-Path $saved) { Move-Item $saved $old -Force }
     }
     throw
   }
