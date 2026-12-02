@@ -119,7 +119,7 @@ fn tools_status(app: AppHandle) -> Result<bool, String> {
         && executable_version(&dir.join("ffprobe.exe"), "-version").is_some())
 }
 #[tauri::command]
-async fn install_tools(app: AppHandle) -> Result<(), String> {
+async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
     let dir = tools_dir(&app)?;
     tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
     let client = reqwest::Client::builder().user_agent("ClipNest/2.0").timeout(Duration::from_secs(600)).build().map_err(|e| e.to_string())?;
@@ -130,7 +130,7 @@ async fn install_tools(app: AppHandle) -> Result<(), String> {
     let base = format!("https://github.com/yt-dlp/yt-dlp/releases/download/{tag}");
     let yt_path = dir.join("yt-dlp.exe");
     let yt_current = executable_version(&yt_path, "--version").unwrap_or_default();
-    if yt_current.trim() != tag {
+    if force || yt_current.trim() != tag {
         let sums = fetch_text(&client, &format!("{base}/SHA2-256SUMS")).await?;
         let yt_hash = expected_hash(&sums, "yt-dlp.exe")?;
         download_verified(&app, &client, &format!("{base}/yt-dlp.exe"), &yt_path, &yt_hash, "yt-dlp").await?;
@@ -145,7 +145,7 @@ async fn install_tools(app: AppHandle) -> Result<(), String> {
     let ffprobe_path = dir.join("ffprobe.exe");
     let ff_current = executable_version(&ffmpeg_path, "-version").unwrap_or_default();
     let probe_current = executable_version(&ffprobe_path, "-version").unwrap_or_default();
-    if !ff_current.contains(&ff_version) || !probe_current.contains(&ff_version) {
+    if force || !ff_current.contains(&ff_version) || !probe_current.contains(&ff_version) {
         let ff_sums = fetch_text(&client, &format!("{ff_url}.sha256")).await?;
         let ff_hash = ff_sums.split_whitespace().next().ok_or("FFmpeg checksum is missing")?.to_ascii_lowercase();
         let archive = dir.join("ffmpeg-essentials.7z");
