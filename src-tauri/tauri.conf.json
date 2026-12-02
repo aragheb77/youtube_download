@@ -18,7 +18,8 @@
     "targets": ["nsis"],
     "category": "Video",
     "shortDescription": "Bilingual video and playlist downloader",
-    "resources": { "../tools/yt-dlp.exe": "yt-dlp.exe", "../tools/ffmpeg.exe": "ffmpeg.exe" },
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "resources": { "../tools/yt-dlp.exe": "yt-dlp.exe", "../tools/ffmpeg.exe": "ffmpeg.exe", "../tools/ffprobe.exe": "ffprobe.exe" },
     "windows": { "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }, "nsis": { "installMode": "currentUser", "displayLanguageSelector": false } }
   }
 }
