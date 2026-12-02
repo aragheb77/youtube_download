@@ -44,8 +44,14 @@ class DownloaderApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(APP_NAME)
-        self.root.geometry("850x760")
-        self.root.minsize(760, 680)
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        self.root.geometry(f"{max(900, screen_w - 24)}x{max(700, screen_h - 70)}+0+0")
+        self.root.minsize(820, 640)
+        try:
+            self.root.state("zoomed")
+        except tk.TclError:
+            pass
         self.root.configure(bg=BG)
         self.events: queue.Queue = queue.Queue()
         self.busy = False
@@ -63,6 +69,9 @@ class DownloaderApp:
         self._last_numbering = False
         self.preview_info = None
         self.quality_sizes = {}
+        self.quality_display_map = {}
+        self.current_playlist_info = None
+        self.playlist_folder_var = None
         self.output_dir = str(Path.home() / "Downloads")
         self.preview_after_id = None
         self.preview_token = 0
@@ -77,156 +86,186 @@ class DownloaderApp:
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure("TCombobox", padding=7, fieldbackground="#FFFFFF", background="#FFFFFF")
+        style.configure("TNotebook", background=BG, borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(22, 11), font=("Segoe UI", 10, "bold"))
+        style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", ACCENT)])
+        style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=INK,
+                        rowheight=32, font=("Segoe UI", 9), borderwidth=0)
+        style.configure("Treeview.Heading", background="#EEF2F8", foreground=INK,
+                        font=("Segoe UI", 9, "bold"), padding=8, relief="flat")
+        style.map("Treeview", background=[("selected", "#E7EDFF")], foreground=[("selected", INK)])
+        style.configure("TCombobox", padding=8, fieldbackground=CARD, background=CARD)
         style.configure("Horizontal.TProgressbar", troughcolor="#E8EDF6", background=ACCENT, bordercolor="#E8EDF6")
         style.configure("TScrollbar", background="#DCE3EF", troughcolor=BG, bordercolor=BG, arrowsize=12)
 
-        page = tk.Frame(self.root, bg=BG)
-        page.pack(fill="both", expand=True, padx=26, pady=22)
+        outer = tk.Frame(self.root, bg=BG)
+        outer.pack(fill="both", expand=True)
+        canvas = tk.Canvas(outer, bg=BG, highlightthickness=0)
+        vscroll = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vscroll.set)
+        vscroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        page = tk.Frame(canvas, bg=BG)
+        page_id = canvas.create_window((0, 0), window=page, anchor="nw")
+        page.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(page_id, width=e.width))
+        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / 120), "units"))
 
         header = tk.Frame(page, bg=BG)
-        header.pack(fill="x", pady=(0, 18))
-        brand = tk.Frame(header, bg=ACCENT, width=46, height=46)
-        brand.pack(side="left")
-        brand.pack_propagate(False)
-        tk.Label(brand, text="▶", font=("Segoe UI", 18, "bold"), fg="white", bg=ACCENT).pack(expand=True)
-        titlebox = tk.Frame(header, bg=BG)
-        titlebox.pack(side="left", padx=13)
-        tk.Label(titlebox, text="YouTube Downloader", font=("Segoe UI", 21, "bold"), fg=INK, bg=BG).pack(anchor="w")
-        tk.Label(titlebox, text="نزّل المحتوى المصرّح لك بحفظه بسهولة", font=("Segoe UI", 10), fg=MUTED, bg=BG).pack(anchor="w", pady=(2, 0))
-        tk.Label(header, text="WINDOWS DESKTOP", font=("Segoe UI", 8, "bold"), fg=MUTED, bg=BG).pack(side="right", anchor="s", pady=7)
+        header.pack(fill="x", padx=26, pady=(20, 14))
+        brand = tk.Frame(header, bg=ACCENT, width=48, height=48)
+        brand.pack(side="left"); brand.pack_propagate(False)
+        tk.Label(brand, text="▶", font=("Segoe UI", 19, "bold"), fg="white", bg=ACCENT).pack(expand=True)
+        titlebox = tk.Frame(header, bg=BG); titlebox.pack(side="left", padx=14)
+        tk.Label(titlebox, text="YouTube Downloader", font=("Segoe UI", 22, "bold"), fg=INK, bg=BG).pack(anchor="w")
+        tk.Label(titlebox, text="واجهة بسيطة لتنزيل الفيديوهات وقوائم التشغيل", font=("Segoe UI", 10), fg=MUTED, bg=BG).pack(anchor="w", pady=(3, 0))
+        tk.Label(header, text="WINDOWS DESKTOP", font=("Segoe UI", 8, "bold"), fg=MUTED, bg=BG).pack(side="right", anchor="s", pady=8)
 
-        url_card = self._card(page)
-        tk.Label(url_card, text="رابط الفيديو", font=("Segoe UI", 11, "bold"), fg=INK, bg=CARD).pack(anchor="w")
-        url_row = tk.Frame(url_card, bg=CARD)
-        url_row.pack(fill="x", pady=(9, 0))
+        content = tk.Frame(page, bg=BG); content.pack(fill="both", expand=True, padx=26)
+        url_card = self._card(content)
+        tk.Label(url_card, text="رابط YouTube", font=("Segoe UI", 11, "bold"), fg=INK, bg=CARD).pack(anchor="w")
+        url_row = tk.Frame(url_card, bg=CARD); url_row.pack(fill="x", pady=(9, 0))
         self.url_var = tk.StringVar()
-        self.url_entry = tk.Entry(url_row, textvariable=self.url_var, font=("Segoe UI", 11), bg="#FAFBFE",
-                                  fg=INK, insertbackground=INK, relief="flat", highlightthickness=1,
-                                  highlightbackground=BORDER, highlightcolor=ACCENT)
-        self.url_entry.pack(side="left", fill="x", expand=True, ipady=11, padx=(0, 9))
+        self.url_entry = tk.Entry(url_row, textvariable=self.url_var, font=("Segoe UI", 11), bg="#F8FAFD",
+            fg=INK, insertbackground=INK, relief="flat", highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT)
+        self.url_entry.pack(side="left", fill="x", expand=True, ipady=12, padx=(0, 10))
         self.paste_btn = tk.Button(url_row, text="لصق الرابط", command=self._paste_url, font=("Segoe UI", 10, "bold"),
-                                   bg="#EEF2FF", fg=ACCENT, activebackground="#E1E8FF", activeforeground=ACCENT,
-                                   relief="flat", cursor="hand2", padx=14, pady=8)
+            bg="#EEF2FF", fg=ACCENT, activebackground="#E1E8FF", activeforeground=ACCENT,
+            relief="flat", cursor="hand2", padx=18, pady=9)
         self.paste_btn.pack(side="left")
-        self.url_entry.bind("<Control-v>", self._paste_key)
-        self.url_entry.bind("<Control-V>", self._paste_key)
-        self.url_entry.bind("<Shift-Insert>", self._paste_key)
-        self.url_entry.bind("<FocusOut>", self._url_focus_out, add="+")
+        self.url_entry.bind("<Control-v>", self._paste_key); self.url_entry.bind("<Control-V>", self._paste_key)
+        self.url_entry.bind("<Shift-Insert>", self._paste_key); self.url_entry.bind("<FocusOut>", self._url_focus_out, add="+")
         self.url_var.trace_add("write", self._url_changed)
-        tk.Label(url_card, text="الصق الرابط أو اكتبه — ستظهر معاينة الفيديو تلقائيًا", font=("Segoe UI", 9), fg=MUTED, bg=CARD).pack(anchor="w", pady=(8, 0))
+        tk.Label(url_card, text="الصق الرابط أو اكتبه — المعاينة وتقديرات الحجم هتتحدث تلقائيًا",
+                 font=("Segoe UI", 9), fg=MUTED, bg=CARD).pack(anchor="w", pady=(7, 0))
 
-        preview_card = self._card(page)
-        tk.Label(preview_card, text="معاينة الفيديو", font=("Segoe UI", 11, "bold"), fg=INK, bg=CARD).pack(anchor="w", pady=(0, 10))
-        preview_row = tk.Frame(preview_card, bg=CARD)
-        preview_row.pack(fill="x")
-        self.thumb_label = tk.Label(preview_row, text="▶", font=("Segoe UI", 26), fg="#9AA7BC", bg="#EDF1F7",
-                                   width=19, height=6, relief="flat")
-        self.thumb_label.pack(side="left", padx=(0, 14))
-        info = tk.Frame(preview_row, bg=CARD)
-        info.pack(side="left", fill="both", expand=True)
-        self.preview_title = tk.Label(info, text="أضف رابط فيديو لعرض المعاينة", font=("Segoe UI", 12, "bold"),
-                                      fg=INK, bg=CARD, justify="left", anchor="w", wraplength=500)
-        self.preview_title.pack(fill="x", anchor="w", pady=(4, 8))
-        self.preview_channel = tk.Label(info, text="اسم القناة سيظهر هنا", font=("Segoe UI", 10), fg=MUTED, bg=CARD, anchor="w")
+        preview_card = self._card(content)
+        tk.Label(preview_card, text="معاينة المحتوى", font=("Segoe UI", 11, "bold"), fg=INK, bg=CARD).pack(anchor="w", pady=(0, 11))
+        preview_row = tk.Frame(preview_card, bg=CARD); preview_row.pack(fill="x")
+        self.thumb_label = tk.Label(preview_row, text="▶", font=("Segoe UI", 26), fg="#9AA7BC",
+            bg="#EDF1F7", width=24, height=7, relief="flat")
+        self.thumb_label.pack(side="left", padx=(0, 16))
+        info = tk.Frame(preview_row, bg=CARD); info.pack(side="left", fill="both", expand=True)
+        self.preview_title = tk.Label(info, text="أدخل رابطًا لعرض الفيديو", font=("Segoe UI", 13, "bold"),
+            fg=INK, bg=CARD, justify="left", anchor="w", wraplength=700)
+        self.preview_title.pack(fill="x", anchor="w", pady=(5, 8))
+        self.preview_channel = tk.Label(info, text="اسم القناة", font=("Segoe UI", 10), fg=MUTED, bg=CARD, anchor="w")
         self.preview_channel.pack(fill="x", anchor="w")
         self.preview_duration = tk.Label(info, text="المدة: —", font=("Segoe UI", 9), fg=MUTED, bg=CARD, anchor="w")
         self.preview_duration.pack(fill="x", anchor="w", pady=(5, 0))
-        self.preview_status = tk.Label(info, text="بانتظار رابط الفيديو", font=("Segoe UI", 9), fg=ACCENT, bg=CARD, anchor="w")
-        self.preview_status.pack(fill="x", anchor="w", pady=(9, 0))
+        self.preview_status = tk.Label(info, text="بانتظار الرابط", font=("Segoe UI", 9, "bold"), fg=ACCENT, bg=CARD, anchor="w")
+        self.preview_status.pack(fill="x", anchor="w", pady=(10, 0))
 
-        settings = self._card(page)
-        tk.Label(settings, text="إعدادات التنزيل", font=("Segoe UI", 11, "bold"), fg=INK, bg=CARD).pack(anchor="w")
-        settings_row = tk.Frame(settings, bg=CARD)
-        settings_row.pack(fill="x", pady=(12, 0))
-        quality_box = tk.Frame(settings_row, bg=CARD)
-        quality_box.pack(side="left", padx=(0, 18))
-        tk.Label(quality_box, text="الجودة", font=("Segoe UI", 9, "bold"), fg=MUTED, bg=CARD).pack(anchor="w", pady=(0, 5))
+        mode_card = self._card(content)
+        tk.Label(mode_card, text="نوع التنزيل", font=("Segoe UI", 11, "bold"), fg=INK, bg=CARD).pack(anchor="w", pady=(0, 10))
+        self.mode_tabs = ttk.Notebook(mode_card)
+        self.mode_tabs.pack(fill="x", expand=True)
+        self.single_tab = tk.Frame(self.mode_tabs, bg=CARD)
+        self.playlist_tab = tk.Frame(self.mode_tabs, bg=CARD)
+        self.mode_tabs.add(self.single_tab, text="  فيديو منفرد  ")
+        self.mode_tabs.add(self.playlist_tab, text="  Playlist  ")
+        tk.Label(self.single_tab, text="تنزيل فيديو واحد من الرابط الحالي.", font=("Segoe UI", 10),
+                 fg=MUTED, bg=CARD).pack(anchor="w", padx=14, pady=14)
+
+        tk.Label(self.playlist_tab, text="معاينة أول فيديو — والفيديوهات التالية في القائمة بالأسفل",
+                 font=("Segoe UI", 9, "bold"), fg=MUTED, bg=CARD).pack(anchor="w", padx=12, pady=(12, 6))
+        list_frame = tk.Frame(self.playlist_tab, bg=CARD); list_frame.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+        cols = ("title", "duration", "best", "1080", "720", "480", "360")
+        self.playlist_tree = ttk.Treeview(list_frame, columns=cols, show="headings", height=7)
+        headings = {"title":"الفيديوهات التالية","duration":"المدة","best":"أفضل جودة","1080":"1080p","720":"720p","480":"480p","360":"360p"}
+        widths = {"title":440,"duration":80,"best":100,"1080":90,"720":90,"480":90,"360":90}
+        for col in cols:
+            self.playlist_tree.heading(col, text=headings[col])
+            self.playlist_tree.column(col, width=widths[col], minwidth=60, anchor="w" if col=="title" else "center",
+                                      stretch=(col=="title"))
+        tree_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.playlist_tree.yview)
+        self.playlist_tree.configure(yscrollcommand=tree_scroll.set)
+        self.playlist_tree.pack(side="left", fill="both", expand=True); tree_scroll.pack(side="right", fill="y")
+        self.playlist_total_var = tk.StringVar(value="إجمالي القائمة: —")
+        tk.Label(self.playlist_tab, textvariable=self.playlist_total_var, font=("Segoe UI", 9, "bold"),
+                 fg=ACCENT, bg=CARD, anchor="w").pack(fill="x", padx=12, pady=(0, 12))
+        self.mode_tabs.bind("<<NotebookTabChanged>>", self._mode_changed)
+
+        settings = self._card(content)
+        settings_top = tk.Frame(settings, bg=CARD); settings_top.pack(fill="x")
+        tk.Label(settings_top, text="الجودة والحفظ", font=("Segoe UI", 11, "bold"), fg=INK, bg=CARD).pack(side="left")
         self.quality_var = tk.StringVar(value="أفضل جودة")
-        self.quality = ttk.Combobox(quality_box, textvariable=self.quality_var, state="readonly", width=19,
-            values=["أفضل جودة", "1080p", "720p", "480p", "360p", "الصوت فقط (MP3)"])
-        self.quality.pack(anchor="w")
+        self.quality = ttk.Combobox(settings, textvariable=self.quality_var, state="readonly", width=45)
+        self.quality.pack(anchor="w", fill="x", pady=(10, 12))
         self.quality.bind("<<ComboboxSelected>>", self._quality_changed)
-        self.quality_size_label = tk.Label(quality_box, text="الحجم المتوقع: —", font=("Segoe UI", 8),
-                                           fg=MUTED, bg=CARD, anchor="w")
-        self.quality_size_label.pack(anchor="w", pady=(4, 0))
-        self.playlist_var = tk.BooleanVar(value=True)
+        self.quality_size_label = tk.Label(settings, text="الحجم المتوقع: —", font=("Segoe UI", 9, "bold"),
+                                           fg=ACCENT, bg=CARD, anchor="w")
+        self.quality_size_label.pack(fill="x")
+        self.size_summary = tk.Label(settings, text="الحجم التقريبي لكل جودة هيظهر بعد تحليل الرابط.",
+                                     font=("Segoe UI", 9), fg=MUTED, bg=CARD, anchor="w", justify="left")
+        self.size_summary.pack(fill="x", pady=(6, 0))
+
+        self.playlist_options = tk.Frame(settings, bg="#F7F9FD", highlightthickness=1, highlightbackground=BORDER)
+        self.playlist_options.pack(fill="x", pady=(13, 0))
+        self.playlist_folder_var = tk.BooleanVar(value=True)
         self.numbering_var = tk.BooleanVar(value=True)
-        playlist_row = tk.Frame(settings, bg=CARD)
-        playlist_row.pack(fill="x", pady=(10, 0))
-        tk.Checkbutton(playlist_row, text="تنزيل Playlist كاملة في مجلد باسمها",
-                      variable=self.playlist_var, bg=CARD, fg=INK, activebackground=CARD,
-                      selectcolor="#EEF2FF", font=("Segoe UI", 9), command=self._playlist_changed).pack(side="left")
-        tk.Checkbutton(playlist_row, text="ترقيم الملفات حسب ترتيبها (01، 02، ...)",
-                      variable=self.numbering_var, bg=CARD, fg=INK, activebackground=CARD,
-                      selectcolor="#EEF2FF", font=("Segoe UI", 9), command=self._numbering_changed).pack(side="left", padx=(16, 0))
-        self.size_summary = tk.Label(settings, text="الأحجام التقريبية لكل جودة هتظهر بعد تحليل الرابط.",
-                                     font=("Segoe UI", 8), fg=MUTED, bg=CARD, anchor="w", justify="left")
-        self.size_summary.pack(fill="x", pady=(7, 0))
+        tk.Label(self.playlist_options, text="خيارات Playlist فقط", font=("Segoe UI", 9, "bold"), fg=INK, bg="#F7F9FD").pack(anchor="w", padx=12, pady=(9, 4))
+        opts = tk.Frame(self.playlist_options, bg="#F7F9FD"); opts.pack(fill="x", padx=10, pady=(0, 9))
+        tk.Checkbutton(opts, text="إنشاء مجلد باسم القائمة", variable=self.playlist_folder_var,
+            bg="#F7F9FD", fg=INK, activebackground="#F7F9FD", selectcolor="#E8EDFF",
+            font=("Segoe UI", 9)).pack(side="left")
+        tk.Checkbutton(opts, text="إضافة رقم ترتيب لاسم الملف (01، 02...)", variable=self.numbering_var,
+            bg="#F7F9FD", fg=INK, activebackground="#F7F9FD", selectcolor="#E8EDFF",
+            font=("Segoe UI", 9)).pack(side="left", padx=(20, 0))
+        self.playlist_options.pack_forget()
 
-        folder_box = tk.Frame(settings_row, bg=CARD)
-        folder_box.pack(side="left", fill="x", expand=True)
-        tk.Label(folder_box, text="مجلد الحفظ", font=("Segoe UI", 9, "bold"), fg=MUTED, bg=CARD).pack(anchor="w", pady=(0, 5))
-        folder_row = tk.Frame(folder_box, bg=CARD)
-        folder_row.pack(fill="x")
+        folder_card = self._card(content)
+        tk.Label(folder_card, text="مجلد الحفظ", font=("Segoe UI", 10, "bold"), fg=INK, bg=CARD).pack(anchor="w")
+        folder_row = tk.Frame(folder_card, bg=CARD); folder_row.pack(fill="x", pady=(8, 0))
         self.folder_var = tk.StringVar(value=self.output_dir)
-        self.folder_entry = tk.Entry(folder_row, textvariable=self.folder_var, font=("Segoe UI", 10), bg="#FAFBFE",
-                                     fg=INK, relief="flat", highlightthickness=1, highlightbackground=BORDER)
-        self.folder_entry.pack(side="left", fill="x", expand=True, ipady=8, padx=(0, 8))
-        self.folder_entry.bind("<KeyPress>", self._folder_keypress)
-        self.folder_entry.bind("<FocusOut>", self._folder_focus_out, add="+")
-        tk.Button(folder_row, text="استعراض", command=self._choose_folder, font=("Segoe UI", 9, "bold"),
-                  bg="#F1F4F9", fg=INK, activebackground="#E6EBF4", relief="flat", cursor="hand2", padx=12, pady=7).pack(side="left")
+        self.folder_entry = tk.Entry(folder_row, textvariable=self.folder_var, font=("Segoe UI", 10), bg="#F8FAFD",
+            fg=INK, relief="flat", highlightthickness=1, highlightbackground=BORDER)
+        self.folder_entry.pack(side="left", fill="x", expand=True, ipady=10, padx=(0, 9))
+        self.folder_entry.bind("<KeyPress>", self._folder_keypress); self.folder_entry.bind("<FocusOut>", self._folder_focus_out, add="+")
+        tk.Button(folder_row, text="اختيار مجلد", command=self._choose_folder, font=("Segoe UI", 9, "bold"),
+            bg="#EEF2F7", fg=INK, activebackground="#E3E9F2", relief="flat", cursor="hand2", padx=16, pady=8).pack(side="left")
 
-        action_row = tk.Frame(page, bg=BG)
-        action_row.pack(fill="x", pady=(2, 14))
-        self.download_btn = tk.Button(action_row, text="▶   بدء التنزيل", command=self._start_download,
+        action_row = tk.Frame(content, bg=BG); action_row.pack(fill="x", pady=(1, 14))
+        self.download_btn = tk.Button(action_row, text="▶  بدء التنزيل", command=self._start_download,
             font=("Segoe UI", 11, "bold"), bg=ACCENT, fg="white", activebackground=ACCENT_DARK,
-            activeforeground="white", relief="flat", cursor="hand2", padx=24, pady=11)
+            activeforeground="white", relief="flat", cursor="hand2", padx=28, pady=13)
         self.download_btn.pack(side="left")
-        self.cancel_btn = tk.Button(action_row, text="إلغاء التنزيل", command=self._cancel_download,
+        self.cancel_btn = tk.Button(action_row, text="إيقاف", command=self._cancel_download,
             font=("Segoe UI", 10, "bold"), bg="#FDECEC", fg="#B42318", activebackground="#FBD5D5",
-            relief="flat", cursor="hand2", padx=15, pady=11, state="disabled")
-        self.cancel_btn.pack(side="left", padx=(9, 0))
-        tk.Button(action_row, text="فتح مجلد التنزيل", command=self._open_folder, font=("Segoe UI", 10, "bold"),
-                  bg="#E8EDF5", fg=INK, activebackground="#DDE4EF", relief="flat", cursor="hand2", padx=15, pady=11).pack(side="left", padx=9)
-        tk.Label(action_row, text="مجاني • بدون اشتراك", font=("Segoe UI", 9, "bold"), fg=GREEN, bg=BG).pack(side="right", anchor="center")
+            relief="flat", cursor="hand2", padx=20, pady=13, state="disabled")
+        self.cancel_btn.pack(side="left", padx=(10, 0))
+        tk.Button(action_row, text="فتح مجلد الحفظ", command=self._open_folder, font=("Segoe UI", 10, "bold"),
+            bg="#E8EDF5", fg=INK, activebackground="#DDE4EF", relief="flat", cursor="hand2", padx=18, pady=13).pack(side="left", padx=10)
 
-        progress_card = self._card(page)
-        status_row = tk.Frame(progress_card, bg=CARD)
-        status_row.pack(fill="x")
+        progress_card = self._card(content)
+        status_row = tk.Frame(progress_card, bg=CARD); status_row.pack(fill="x")
         tk.Label(status_row, text="حالة التنزيل", font=("Segoe UI", 10, "bold"), fg=INK, bg=CARD).pack(side="left")
         self.progress_percent = tk.Label(status_row, text="0%", font=("Segoe UI", 10, "bold"), fg=ACCENT, bg=CARD)
         self.progress_percent.pack(side="right")
         self.progress = ttk.Progressbar(progress_card, mode="determinate", maximum=100)
         self.progress.pack(fill="x", pady=(10, 7))
-        self.status_var = tk.StringVar(value="جاهز لتنزيل الفيديو")
+        self.status_var = tk.StringVar(value="جاهز")
         tk.Label(progress_card, textvariable=self.status_var, font=("Segoe UI", 9), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
 
-        log_card = self._card(page)
-        log_header = tk.Frame(log_card, bg=CARD)
-        log_header.pack(fill="x")
-        tk.Label(log_header, text="سجل العملية", font=("Segoe UI", 10, "bold"), fg=INK, bg=CARD).pack(side="left")
+        log_card = self._card(content)
+        log_header = tk.Frame(log_card, bg=CARD); log_header.pack(fill="x")
+        tk.Label(log_header, text="سجل التنزيل", font=("Segoe UI", 10, "bold"), fg=INK, bg=CARD).pack(side="left")
         tk.Button(log_header, text="مسح", command=self._clear_log, font=("Segoe UI", 9), bg=CARD, fg=MUTED,
-                  activebackground=CARD, relief="flat", cursor="hand2").pack(side="right")
-        log_frame = tk.Frame(log_card, bg=CARD)
-        log_frame.pack(fill="both", expand=True, pady=(8, 0))
+            activebackground=CARD, relief="flat", cursor="hand2").pack(side="right")
+        log_frame = tk.Frame(log_card, bg=CARD); log_frame.pack(fill="both", expand=True, pady=(8, 0))
         self.log = tk.Text(log_frame, height=4, wrap="word", font=("Consolas", 9), bg="#F8FAFD",
-                           fg="#53627A", relief="flat", borderwidth=0, state="disabled")
-        scrollbar = ttk.Scrollbar(log_frame, command=self.log.yview)
-        self.log.configure(yscrollcommand=scrollbar.set)
-        self.log.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-
-        tk.Label(page, text="استخدم التطبيق فقط لتنزيل المحتوى الذي تملكه أو لديك إذن بحفظه.",
-                 font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(anchor="center", pady=(10, 0))
+            fg="#53627A", relief="flat", borderwidth=0, state="disabled")
+        scrollbar = ttk.Scrollbar(log_frame, command=self.log.yview); self.log.configure(yscrollcommand=scrollbar.set)
+        self.log.pack(side="left", fill="both", expand=True); scrollbar.pack(side="right", fill="y")
+        tk.Label(content, text="نزّل فقط المحتوى الذي تملكه أو لديك إذن بحفظه.",
+                 font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(anchor="center", pady=(0, 12))
+        self._mode_changed()
 
     def _card(self, parent):
         card = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
         card.pack(fill="x", pady=(0, 12))
         inner = tk.Frame(card, bg=CARD)
-        inner.pack(fill="both", expand=True, padx=16, pady=14)
-        # Return inner content frame while retaining card styling.
+        inner.pack(fill="both", expand=True, padx=18, pady=15)
         return inner
 
     def _paste_key(self, _event=None):
