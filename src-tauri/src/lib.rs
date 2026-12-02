@@ -601,7 +601,7 @@ mod tests {
         let missing_stage = root.join("missing.stage");
         tokio::fs::write(&backup, b"previous").await.unwrap();
         assert!(atomic_replace_file(&missing_stage, &destination).await.is_err());
-        assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"previous");
+        assert_eq!(tokio::fs::read(&destination).await.unwrap().as_slice(), b"previous");
         assert!(!tokio::fs::try_exists(&backup).await.unwrap());
         let _ = tokio::fs::remove_dir_all(&root).await;
     }
@@ -615,7 +615,7 @@ mod tests {
         tokio::fs::write(&destination, b"previous").await.unwrap();
         tokio::fs::write(&staged, b"verified").await.unwrap();
         atomic_replace_file(&staged, &destination).await.unwrap();
-        assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"verified");
+        assert_eq!(tokio::fs::read(&destination).await.unwrap().as_slice(), b"verified");
         assert!(!tokio::fs::try_exists(&root.join("tool.exe.backup")).await.unwrap());
         let _ = tokio::fs::remove_dir_all(&root).await;
     }
