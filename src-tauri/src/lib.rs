@@ -29,9 +29,9 @@ fn hide_console(cmd: &mut Command) { cmd.creation_flags(0x08000000); }
 #[cfg(not(windows))]
 fn hide_console(_cmd: &mut Command) {}
 
-fn executable_version(path: &PathBuf) -> Option<String> {
+fn executable_version(path: &PathBuf, version_flag: &str) -> Option<String> {
     let mut cmd = std::process::Command::new(path);
-    cmd.arg("--version");
+    cmd.arg(version_flag);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -107,7 +107,9 @@ fn find_file_recursive(root: &PathBuf, filename: &str) -> Option<PathBuf> {
 #[tauri::command]
 fn tools_status(app: AppHandle) -> Result<bool, String> {
     let dir = tools_dir(&app)?;
-    Ok(["yt-dlp.exe","ffmpeg.exe","ffprobe.exe"].iter().all(|name| dir.join(name).is_file()))
+    Ok(executable_version(&dir.join("yt-dlp.exe"), "--version").is_some()
+        && executable_version(&dir.join("ffmpeg.exe"), "-version").is_some()
+        && executable_version(&dir.join("ffprobe.exe"), "-version").is_some())
 }
 #[tauri::command]
 async fn install_tools(app: AppHandle) -> Result<(), String> {
@@ -120,7 +122,7 @@ async fn install_tools(app: AppHandle) -> Result<(), String> {
     let tag = release.get("tag_name").and_then(Value::as_str).ok_or("yt-dlp release tag missing")?;
     let base = format!("https://github.com/yt-dlp/yt-dlp/releases/download/{tag}");
     let yt_path = dir.join("yt-dlp.exe");
-    let yt_current = executable_version(&yt_path).unwrap_or_default();
+    let yt_current = executable_version(&yt_path, "--version").unwrap_or_default();
     if yt_current.trim() != tag {
         let sums = fetch_text(&client, &format!("{base}/SHA2-256SUMS")).await?;
         let yt_hash = expected_hash(&sums, "yt-dlp.exe")?;
@@ -134,8 +136,8 @@ async fn install_tools(app: AppHandle) -> Result<(), String> {
     let ff_url = format!("{ff_base}/{ff_filename}");
     let ffmpeg_path = dir.join("ffmpeg.exe");
     let ffprobe_path = dir.join("ffprobe.exe");
-    let ff_current = executable_version(&ffmpeg_path).unwrap_or_default();
-    let probe_current = executable_version(&ffprobe_path).unwrap_or_default();
+    let ff_current = executable_version(&ffmpeg_path, "-version").unwrap_or_default();
+    let probe_current = executable_version(&ffprobe_path, "-version").unwrap_or_default();
     if !ff_current.contains(&ff_version) || !probe_current.contains(&ff_version) {
         let ff_sums = fetch_text(&client, &format!("{ff_url}.sha256")).await?;
         let ff_hash = ff_sums.split_whitespace().next().ok_or("FFmpeg checksum is missing")?.to_ascii_lowercase();
