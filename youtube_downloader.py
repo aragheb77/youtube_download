@@ -328,7 +328,10 @@ class DownloaderApp:
             self.thumb_label.configure(image="", text="▶", width=19, height=6)
             self.preview_photo = None
             self.preview_info = None
+            self.current_playlist_info = None
             self.quality_sizes = {}
+            self._clear_playlist_rows()
+            self.playlist_total_var.set("إجمالي القائمة: —")
             self._refresh_size_labels()
             return
         self.preview_title.configure(text="جارٍ جلب بيانات الرابط الجديد...")
@@ -507,6 +510,8 @@ class DownloaderApp:
         if not hasattr(self, "quality"):
             return
         qualities = ["أفضل جودة", "1080p", "720p", "480p", "360p", "الصوت فقط (MP3)"]
+        selected_value = self.quality_var.get()
+        current_quality = self.quality_display_map.get(selected_value, selected_value)
         self.quality_display_map = {}
         display_values = []
         for quality in qualities:
@@ -514,7 +519,6 @@ class DownloaderApp:
             label = f"{quality}  |  {size}"
             self.quality_display_map[label] = quality
             display_values.append(label)
-        current_quality = self.quality_display_map.get(self.quality_var.get(), self.quality_var.get())
         selected_label = next((label for label, key in self.quality_display_map.items() if key == current_quality), display_values[0])
         self.quality.configure(values=display_values)
         if self.quality_var.get() != selected_label:
@@ -649,7 +653,7 @@ class DownloaderApp:
             messagebox.showerror(APP_NAME, f"تعذر إنشاء مجلد التنزيل:\n{exc}")
             return
 
-        quality = self.quality_var.get()
+        quality = self.quality_display_map.get(self.quality_var.get(), self.quality_var.get())
         if quality == "الصوت فقط (MP3)":
             fmt = "bestaudio/best"
             postprocessors = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}]
@@ -664,10 +668,12 @@ class DownloaderApp:
         playlist_url = bool(re.search(r"[?&]list=", url))
         preview_is_playlist = bool(isinstance(self.preview_info, dict) and (self.preview_info.get("_type") == "playlist" or self.preview_info.get("entries")))
         is_playlist = self.playlist_var.get() and (playlist_url or preview_is_playlist)
-        if is_playlist and self.numbering_var.get():
-            output_template = str(folder / "%(playlist_title)s" / "%(playlist_index)02d - %(title).160B [%(id)s].%(ext)s")
-        elif is_playlist:
-            output_template = str(folder / "%(playlist_title)s" / "%(title).160B [%(id)s].%(ext)s")
+        if is_playlist:
+            playlist_base = folder / "%(playlist_title)s" if self.playlist_folder_var.get() else folder
+            if self.numbering_var.get():
+                output_template = str(playlist_base / "%(playlist_index)02d - %(title).160B [%(id)s].%(ext)s")
+            else:
+                output_template = str(playlist_base / "%(title).160B [%(id)s].%(ext)s")
         else:
             output_template = str(folder / "%(title).160B [%(id)s].%(ext)s")
         options = {
