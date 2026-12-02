@@ -73,8 +73,8 @@ export default function App() {
     </header>
     <main className="shell">
       <section className="mode-switch" aria-label="Download mode">
-        <button className={mode==="single"?"mode active":"mode"} onClick={()=>setMode("single")}><Video size={17}/>{text.single}</button>
-        <button className={mode==="playlist"?"mode active":"mode"} onClick={()=>setMode("playlist")}><ListVideo size={17}/>{text.playlist}</button>
+        <button className={mode==="single"?"mode active":"mode"} onClick={()=>setMode("single")} disabled={busy}><Video size={17}/>{text.single}</button>
+        <button className={mode==="playlist"?"mode active":"mode"} onClick={()=>setMode("playlist")} disabled={busy}><ListVideo size={17}/>{text.playlist}</button>
         <span className="mode-hint">{mode==="single"?text.singleHint:text.playlistHint}</span>
       </section>
       {toolsReady===false&&<section className="card tools-setup"><div className="setup-mark"><ShieldCheck size={22}/></div><div className="setup-copy"><h2>{text.setupTitle}</h2><p>{text.setupText}</p>{toolsError&&<div className="inline-error">{toolsError}</div>}{toolsBusy&&<div className="setup-progress"><div className="progress-top"><span>{toolsStage||text.installingTools}</span><strong>{Math.round(toolsProgress)}%</strong></div><div className="progress-track"><div className="progress-fill" style={{width:`${toolsProgress}%`}}/></div></div>}</div><button className="install-tools-btn" onClick={installTools} disabled={toolsBusy}>{toolsBusy?<LoaderCircle size={16} className="spin"/>:<Download size={16}/>}{toolsBusy?text.installingTools:text.installTools}</button></section>}
