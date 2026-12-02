@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { ArrowDownToLine, Check, CheckCircle2, Clipboard, Clock3, Download, ExternalLink, FolderOpen, Globe2, Link2, ListVideo, LoaderCircle, Play, ShieldCheck, Sparkles, Video, X, Youtube } from "lucide-react";
 
 type Mode = "single" | "playlist";
@@ -45,7 +46,7 @@ export default function App() {
     return ()=>{live=false;window.clearTimeout(timer);};
   },[url,mode,validUrl,toolsReady]);
   const playlistItems=useMemo(()=>preview?.entries?.slice(1)||[],[preview]);
-  async function paste(){try{const value=await navigator.clipboard.readText();if(value)setUrl(value.trim());}catch{setPreviewError("Clipboard access was blocked. Paste with Ctrl+V.");}}
+  async function paste(){try{const value=await readText();if(value)setUrl(value.trim());}catch{setPreviewError("Clipboard access was blocked. Paste with Ctrl+V.");}}
   async function pickFolder(){try{const value=await invoke<string|null>("choose_folder");if(value)setFolder(value);}catch(e){setPreviewError(String(e));}}
   async function installTools(){
     setToolsBusy(true); setToolsProgress(0); setToolsError("");
