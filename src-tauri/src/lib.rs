@@ -95,7 +95,7 @@ pub fn tools_status(app: AppHandle) -> Result<bool, String> {
 pub async fn install_tools(app: AppHandle) -> Result<(), String> {
     let dir = tools_dir(&app)?;
     tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
-    let client = reqwest::Client::builder().user_agent("ClipNest/2.0").build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().user_agent("ClipNest/2.0").timeout(Duration::from_secs(600)).build().map_err(|e| e.to_string())?;
     let release: Value = client.get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
         .send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?
         .json().await.map_err(|e| format!("Could not read yt-dlp release metadata: {e}"))?;
@@ -105,11 +105,16 @@ pub async fn install_tools(app: AppHandle) -> Result<(), String> {
     let yt_hash = expected_hash(&sums, "yt-dlp.exe")?;
     download_verified(&app, &client, &format!("{base}/yt-dlp.exe"), &dir.join("yt-dlp.exe"), &yt_hash, "yt-dlp").await?;
 
-    let ff_url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z";
-    let ff_sums = fetch_text(&client, "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z.sha256").await?;
+    let ff_version = fetch_text(&client, "https://www.gyan.dev/ffmpeg/builds/release-version").await?.trim().to_string();
+    if ff_version.is_empty() || !ff_version.chars().all(|c| c.is_ascii_digit() || c == '.') { return Err("FFmpeg version metadata was invalid.".into()); }
+    let ff_filename = format!("ffmpeg-{ff_version}-essentials_build.7z");
+    let ff_base = "https://www.gyan.dev/ffmpeg/builds/packages";
+    let ff_url = format!("{ff_base}/{ff_filename}");
+    let ff_sums = fetch_text(&client, &format!("{ff_url}.sha256")).await?;
     let ff_hash = ff_sums.split_whitespace().next().ok_or("FFmpeg checksum is missing")?.to_ascii_lowercase();
     let archive = dir.join("ffmpeg-essentials.7z");
-    download_verified(&app, &client, ff_url, &archive, &ff_hash, "FFmpeg archive").await?;
+    download_verified(&app, &client, &ff_url, &archive, &ff_hash, "FFmpeg archive").await?;
+    let _ = app.emit("tools-progress", json!({"stage":"Extracting FFmpeg","percent":0.0}));
     let extract_dir = dir.join("ffmpeg-extract");
     let _ = tokio::fs::remove_dir_all(&extract_dir).await;
     let archive_for_worker = archive.clone();
