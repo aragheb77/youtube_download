@@ -46,6 +46,13 @@ jobs:
         run: cargo fmt --manifest-path src-tauri/Cargo.toml
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Validate installer PowerShell script syntax
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("src-tauri/windows/install-tools.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List; throw "Installer tool setup script contains PowerShell syntax errors." }
       - name: Build Windows app and installer
         run: npx tauri build --bundles nsis
       - name: Sign Windows binaries when a trusted certificate is configured
