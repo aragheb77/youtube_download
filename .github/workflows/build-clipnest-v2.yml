@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - clipnest-v2-clean
   pull_request:
     branches:
       - main
