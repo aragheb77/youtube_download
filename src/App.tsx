@@ -62,7 +62,13 @@ export default function App() {
     const toolsWereReady=toolsReady===true;
     setToolsBusy(true); setToolsReady(false); setToolsProgress(0); setToolsError("");
     try { await invoke("install_tools",{force}); setToolsReady(true); }
-    catch(e) { setToolsError(String(e)); setToolsReady(toolsWereReady); }
+    catch(e) {
+      setToolsError(String(e));
+      // A failed update can leave a mixed toolset. Re-check the actual binaries
+      // instead of restoring a stale optimistic UI state.
+      try { setToolsReady(await invoke<boolean>("tools_status")); }
+      catch { setToolsReady(false); }
+    }
     finally { setToolsBusy(false); }
   }
   async function reinstallTools(){
