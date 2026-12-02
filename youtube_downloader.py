@@ -171,10 +171,10 @@ class DownloaderApp:
         tk.Label(self.playlist_tab, text="معاينة أول فيديو — والفيديوهات التالية في القائمة بالأسفل",
                  font=("Segoe UI", 9, "bold"), fg=MUTED, bg=CARD).pack(anchor="w", padx=12, pady=(12, 6))
         list_frame = tk.Frame(self.playlist_tab, bg=CARD); list_frame.pack(fill="both", expand=True, padx=12, pady=(0, 10))
-        cols = ("title", "duration", "best", "1080", "720", "480", "360")
+        cols = ("title", "duration", "best", "1080", "720", "480", "360", "mp3")
         self.playlist_tree = ttk.Treeview(list_frame, columns=cols, show="headings", height=7)
-        headings = {"title":"الفيديوهات التالية","duration":"المدة","best":"أفضل جودة","1080":"1080p","720":"720p","480":"480p","360":"360p"}
-        widths = {"title":440,"duration":80,"best":100,"1080":90,"720":90,"480":90,"360":90}
+        headings = {"title":"الفيديوهات التالية","duration":"المدة","best":"أفضل جودة","1080":"1080p","720":"720p","480":"480p","360":"360p","mp3":"MP3"}
+        widths = {"title":440,"duration":80,"best":100,"1080":90,"720":90,"480":90,"360":90,"mp3":90}
         for col in cols:
             self.playlist_tree.heading(col, text=headings[col])
             self.playlist_tree.column(col, width=widths[col], minwidth=60, anchor="w" if col=="title" else "center",
@@ -467,10 +467,11 @@ class DownloaderApp:
                 self._format_size(sizes.get("720p")),
                 self._format_size(sizes.get("480p")),
                 self._format_size(sizes.get("360p")),
+                self._format_size(sizes.get("الصوت فقط (MP3)")),
             )
             self.playlist_tree.insert("", "end", values=values)
         total = " | ".join(f"{q}: {self._format_size(self.quality_sizes.get(q))}"
-                          for q in ("أفضل جودة", "1080p", "720p", "480p", "360p"))
+                          for q in ("أفضل جودة", "1080p", "720p", "480p", "360p", "الصوت فقط (MP3)"))
         self.playlist_total_var.set(f"إجمالي كل فيديوهات القائمة (تقريبي): {total}")
 
     @staticmethod
