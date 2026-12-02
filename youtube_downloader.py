@@ -281,6 +281,7 @@ class DownloaderApp:
         if not value.startswith(("https://", "http://")):
             self.preview_title.configure(text="الرابط لا يبدو صالحًا")
             self.preview_status.configure(text="تأكد من نسخ رابط YouTube كاملًا", fg="#C24141")
+            self._refresh_size_labels()
             return
         self.preview_after_id = self.root.after(650, lambda: self._fetch_preview(value, token, self.playlist_var.get()))
 
@@ -290,8 +291,10 @@ class DownloaderApp:
 
     def _preview_worker(self, url, token, playlist_enabled):
         try:
+            is_playlist_url = playlist_enabled and bool(re.search(r"[?&]list=", url))
             options = {"quiet": True, "no_warnings": True, "skip_download": True,
-                       "noplaylist": not playlist_enabled, "extract_flat": False}
+                       "noplaylist": not playlist_enabled,
+                       "extract_flat": "in_playlist" if is_playlist_url else False}
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(url, download=False)
             sizes = self._estimate_quality_sizes(info)
@@ -302,9 +305,13 @@ class DownloaderApp:
             thumb = None
             thumb_url = info.get("thumbnail")
             if thumb_url:
-                request = urllib.request.Request(thumb_url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(request, timeout=12) as response:
-                    thumb = response.read(2_000_000)
+                try:
+                    request = urllib.request.Request(thumb_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(request, timeout=12) as response:
+                        thumb = response.read(2_000_000)
+                except Exception:
+                    # Thumbnail failure should not invalidate a valid video/playlist preview.
+                    thumb = None
             self.events.put(("preview", token, url, title, channel, duration_text, thumb, None, sizes, info))
         except Exception as exc:
             self.events.put(("preview", token, url, "", "", "—", None, str(exc), {}, None))
@@ -323,6 +330,8 @@ class DownloaderApp:
         if token != self.preview_token or url != self.url_var.get().strip():
             return
         if error:
+            self.quality_sizes = {}
+            self._refresh_size_labels()
             self.preview_title.configure(text="تعذر جلب معاينة الفيديو")
             self.preview_channel.configure(text="قد يكون الرابط خاصًا أو غير مدعوم")
             self.preview_duration.configure(text="المدة: —")
@@ -392,6 +401,9 @@ class DownloaderApp:
             size="الحجم غير متاح للتقدير قبل اختيار مسار الصوت"
         else:
             size=self._format_size(self.quality_sizes.get(selected))
+        is_playlist_preview = bool(isinstance(self.preview_info, dict) and self.preview_info.get("entries"))
+        if is_playlist_preview and all(value is None for value in self.quality_sizes.values()):
+            size = "غير متاح للـ Playlist قبل تحليل كل فيديو"
         self.quality_size_label.configure(text=f"الحجم المتوقع: {size} (تقريبي)")
         order=["أفضل جودة","1080p","720p","480p","360p"]
         lines=[f"{q}: {self._format_size(self.quality_sizes.get(q))}" for q in order]
@@ -520,8 +532,9 @@ class DownloaderApp:
         else:
             max_height = {"1080p": 1080, "720p": 720, "480p": 480, "360p": 360}.get(quality)
             height = f"[height<={max_height}]" if max_height else ""
-            # Prefer a ready-to-play MP4; if unavailable, merge separate streams.
-            fmt = f"best[ext=mp4]{height}/best{height}/bestvideo[ext=mp4]{height}+bestaudio[ext=m4a]/bestvideo{height}+bestaudio/best"
+            mp4_filter = f"[ext=mp4]{height}" if height else "[ext=mp4]"
+            # Select video+audio explicitly first; don't accidentally pick a silent video-only MP4.
+            fmt = f"bestvideo{mp4_filter}+bestaudio[ext=m4a]/bestvideo{height}+bestaudio/best{height}"
             postprocessors = []
 
         bundled_ffmpeg_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "ffmpeg"
