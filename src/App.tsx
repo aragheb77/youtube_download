@@ -33,8 +33,9 @@ export default function App() {
   // becomes blocking only after both fields contain a complete time value.
   const partialRangeComplete=partialStart.trim().length>0&&partialEnd.trim().length>0
     &&Number.isFinite(partialStartSeconds)&&Number.isFinite(partialEndSeconds);
-  const partialRangeValid=!partialEnabled||!partialRangeComplete
-    ||(partialEndSeconds>partialStartSeconds&&(!preview?.duration||partialEndSeconds<=preview.duration));
+  const partialRangeValid=!partialEnabled||(partialRangeComplete
+    &&partialEndSeconds>partialStartSeconds
+    &&(!preview?.duration||partialEndSeconds<=preview.duration));
   const validUrl=/^https:\/\/(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(url.trim());
   useEffect(()=>{ document.documentElement.dataset.theme=theme; localStorage.setItem("clipnest-theme",theme); },[theme]);
   useEffect(()=>{ invoke<string>("default_folder").then(v=>setFolder(v)).catch(()=>{}); invoke<boolean>("tools_status").then(setToolsReady).catch(()=>setToolsReady(false)); },[]);
