@@ -1,4 +1,6 @@
 import ast
+import queue
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -77,6 +79,31 @@ class QualitySizeEstimateTests(unittest.TestCase):
         sizes = self.app._estimate_quality_sizes(info)
         self.assertEqual(sizes["720p"], 30_000_000)
         self.assertEqual(sizes["الصوت فقط (MP3)"], 4_320_000)
+
+    def test_cleanup_removes_format_specific_silent_file_only_when_final_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            final = root / "clip.mp4"
+            fragment = root / "clip.f396.mp4"
+            final.write_bytes(b"merged video with audio")
+            fragment.write_bytes(b"video-only stream")
+            self.app._download_root = root
+            self.app.downloaded_paths = {str(fragment)}
+            self.app.events = queue.Queue()
+            self.app._cleanup_format_fragments()
+            self.assertTrue(final.exists())
+            self.assertFalse(fragment.exists())
+
+    def test_cleanup_keeps_fragment_when_merged_output_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fragment = root / "clip.f396.mp4"
+            fragment.write_bytes(b"video-only stream")
+            self.app._download_root = root
+            self.app.downloaded_paths = {str(fragment)}
+            self.app.events = queue.Queue()
+            self.app._cleanup_format_fragments()
+            self.assertTrue(fragment.exists())
 
     def test_video_format_selector_always_requests_audio(self):
         selector = self.app._video_format_selector(720)
