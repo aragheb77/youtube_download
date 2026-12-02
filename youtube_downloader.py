@@ -209,10 +209,10 @@ class DownloaderApp:
         opts = tk.Frame(self.playlist_options, bg="#F7F9FD"); opts.pack(fill="x", padx=10, pady=(0, 9))
         tk.Checkbutton(opts, text="إنشاء مجلد باسم القائمة", variable=self.playlist_folder_var,
             bg="#F7F9FD", fg=INK, activebackground="#F7F9FD", selectcolor="#E8EDFF",
-            font=("Segoe UI", 9)).pack(side="left")
+            font=("Segoe UI", 9), command=self._playlist_folder_changed).pack(side="left")
         tk.Checkbutton(opts, text="إضافة رقم ترتيب لاسم الملف (01، 02...)", variable=self.numbering_var,
             bg="#F7F9FD", fg=INK, activebackground="#F7F9FD", selectcolor="#E8EDFF",
-            font=("Segoe UI", 9)).pack(side="left", padx=(20, 0))
+            font=("Segoe UI", 9), command=self._numbering_changed).pack(side="left", padx=(20, 0))
         self.playlist_options.pack_forget()
 
         folder_card = self._card(content)
@@ -460,7 +460,7 @@ class DownloaderApp:
         for index, video in enumerate(entries, start=2):
             sizes = self._estimate_quality_sizes(video)
             values = (
-                f"{index-1:02d}. {video.get('title') or 'عنوان غير متاح'}",
+                f"{index:02d}. {video.get('title') or 'عنوان غير متاح'}",
                 self._format_duration(video.get("duration")),
                 self._format_size(sizes.get("أفضل جودة")),
                 self._format_size(sizes.get("1080p")),
@@ -546,7 +546,7 @@ class DownloaderApp:
         self.quality.configure(values=display_values)
         if self.quality_var.get() != selected_label:
             self.quality_var.set(selected_label)
-        chosen_size = self._format_size(self.quality_sizes.get(current_quality))
+        chosen_size = self._format_size(self.quality_sizes.get(current_quality)) if self.quality_sizes.get(current_quality) else "غير متاح"
         self.quality_size_label.configure(text=f"الحجم المتوقع للجودة المختارة: {chosen_size} (تقريبي)")
         self.size_summary.configure(text="حجم كل جودة ظاهر بجانب اسمها. في الـ Playlist الحجم الإجمالي محسوب لكل الفيديوهات؛ الشرطة تعني أن المصدر لم يوفّر حجمًا موثوقًا.")
 
@@ -568,6 +568,19 @@ class DownloaderApp:
     def _numbering_changed(self):
         if not self.playlist_var.get():
             self.numbering_var.set(False)
+            return
+        if self.busy and self.numbering_var.get() != self._last_numbering:
+            if not self._ask_stop_for_change("تغيير ترقيم الملفات"):
+                self.numbering_var.set(self._last_numbering)
+                return
+            self.cancel_event.set()
+
+    def _playlist_folder_changed(self):
+        if self.busy and self.playlist_folder_var.get() != getattr(self, "_last_playlist_folder", True):
+            if not self._ask_stop_for_change("تغيير إعداد مجلد القائمة"):
+                self.playlist_folder_var.set(getattr(self, "_last_playlist_folder", True))
+                return
+            self.cancel_event.set()
 
     def _url_focus_out(self, _event=None):
         self._busy_url_change_denied = False
@@ -733,6 +746,7 @@ class DownloaderApp:
         self._last_quality = quality
         self._last_playlist = self.playlist_var.get()
         self._last_numbering = self.numbering_var.get()
+        self._last_playlist_folder = self.playlist_folder_var.get()
         self.download_btn.configure(state="disabled", text="جارٍ التنزيل...")
         self.cancel_btn.configure(state="normal")
         self.progress.configure(value=0)
