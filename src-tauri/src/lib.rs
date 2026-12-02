@@ -39,7 +39,12 @@ fn executable_version(path: &PathBuf, version_flag: &str) -> Option<String> {
     }
     let output = cmd.output().ok()?;
     if !output.status.success() { return None; }
-    String::from_utf8_lossy(&output.stdout).lines().next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    let version_text = if output.stdout.is_empty() {
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    } else {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    version_text.lines().next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 fn tools_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -332,7 +337,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
     if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
     if status.success() { let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy()})); Ok(()) }
-    else { Err(format!("yt-dlp exited with code {:?}. Check the activity log.", status.code())) }
+    else { Err(format!("yt-dlp exited with code {:?}.", status.code())) }
 }
 fn emit_output(app: &AppHandle, line: &str) {
     if let Some(index) = line.find("__CLIPNEST_PROGRESS__") {
