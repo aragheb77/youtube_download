@@ -38,6 +38,7 @@ export default function App() {
     ]).then(fn=>{unlisten=fn;});
     return ()=>{mounted=false;unlisten.forEach(f=>f());};
   },[]);
+  useEffect(()=>{ if(toolsReady===false&&!toolsBusy) void installTools(); },[toolsReady]);
   useEffect(()=>{ if(!toolsReady){setPreview(null);setPreviewBusy(false);return;} const value=url.trim(); if(!value){setPreview(null);setPreviewError("");setPreviewBusy(false);return;}
     if(!validUrl){setPreview(null);setPreviewError("");setPreviewBusy(false);return;}
     setPreview(null);setPreviewBusy(true);setPreviewError("");
@@ -64,7 +65,7 @@ export default function App() {
     setBusy(true);setProgress(0);setSpeed("");setEta("");setPreviewError("");
     try{await invoke("download",{request:{url:url.trim(),mode,quality,folder,playlistFolder:mode==="playlist"&&playlistFolder,numbering:mode==="playlist"&&numbering}});
       setCompletedFolder(folder);setCompleted(true);
-    }catch(e){const message=String(e);if(message.toLowerCase().includes("cancelled")){setLogs(prev=>[...prev,"Download stopped."]);}else{setPreviewError(message);}}
+    }catch(e){const message=String(e);if(message.toLowerCase().includes("cancelled")){setPreviewError("Download stopped.");}else{setPreviewError(message);}}
     finally{setBusy(false);}
   }
   async function cancel(){if(!window.confirm(text.confirmCancel))return;try{await invoke("cancel_download");}catch(e){setPreviewError(String(e));}}
