@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Minimal application capability",
   "windows": ["main"],
-  "permissions": ["core:default", "core:event:default"]
+  "permissions": ["core:default", "core:event:default", "clipboard-manager:allow-read-text"]
 }
