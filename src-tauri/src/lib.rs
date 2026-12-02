@@ -73,6 +73,13 @@ fn expected_hash(checksums: &str, filename: &str) -> Result<String, String> {
         .map(|hash| hash.to_ascii_lowercase())
         .ok_or_else(|| format!("No SHA-256 checksum found for {filename}"))
 }
+fn parse_sha256(checksum_text: &str) -> Result<String, String> {
+    checksum_text.split_whitespace()
+        .map(|part| part.trim_matches(|ch: char| !ch.is_ascii_hexdigit()))
+        .find(|part| part.len() == 64 && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(|hash| hash.to_ascii_lowercase())
+        .ok_or_else(|| "A valid 64-character SHA-256 checksum was not found.".into())
+}
 async fn atomic_replace_file(staged: &PathBuf, destination: &PathBuf) -> Result<(), String> {
     let name = destination.file_name().and_then(|n| n.to_str()).ok_or("Invalid destination filename")?;
     let backup = destination.with_file_name(format!("{name}.backup"));
@@ -245,7 +252,7 @@ async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
         let asset_url = asset.get("browser_download_url").and_then(Value::as_str).ok_or("Deno download URL missing")?;
         let checksum_url = format!("https://github.com/denoland/deno/releases/download/{tag}/{asset_name}.sha256sum");
         let checksum = fetch_text(&client, &checksum_url).await?;
-        let hash = checksum.split_whitespace().next().ok_or("Deno SHA-256 checksum missing")?.to_ascii_lowercase();
+        let hash = parse_sha256(&checksum)?;
         let archive = dir.join("deno-win-x64.zip");
         download_verified(&app, &client, asset_url, &archive, &hash, "Deno runtime").await?;
         let archive_copy = archive.clone();
@@ -587,6 +594,14 @@ mod tests {
         assert!(validate_url("https://youtube.com/playlist?list=abc").is_ok());
         assert!(validate_url("https://example.com/watch?v=abc").is_err());
         assert!(validate_url("file:///C:/private.txt").is_err());
+    }
+    #[test]
+    fn deno_sha256_parser_accepts_coreutils_and_powershell_formats() {
+        let coreutils = format!("{}  deno-x86_64-pc-windows-msvc.zip", "a".repeat(64));
+        let powershell = format!("Algorithm : SHA256\nHash : {}\nPath : deno.zip", "B".repeat(64));
+        assert_eq!(parse_sha256(&coreutils).unwrap(), "a".repeat(64));
+        assert_eq!(parse_sha256(&powershell).unwrap(), "b".repeat(64));
+        assert!(parse_sha256("Algorithm : SHA256\nPath : deno.zip").is_err());
     }
     #[test]
     fn partial_ranges_require_finite_ordered_times_within_duration() {
