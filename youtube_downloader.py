@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 import tkinter as tk
 import urllib.request
 from pathlib import Path
@@ -652,6 +653,16 @@ class DownloaderApp:
         except AttributeError:
             messagebox.showinfo(APP_NAME, str(folder))
 
+    def _postprocessor_hook(self, data):
+        if data.get("status") != "finished":
+            return
+        info = data.get("info_dict") or {}
+        path = info.get("filepath")
+        if path:
+            candidate = Path(path)
+            if candidate.suffix.lower() not in (".part", ".ytdl") and not re.search(r"\.f\d+(?=\.[^.]+$)", candidate.name):
+                self.final_downloaded_paths.add(str(candidate))
+
     def _progress_hook(self, data):
         if self.cancel_event.is_set():
             raise yt_dlp.utils.DownloadError("تم إيقاف التنزيل بناءً على طلب المستخدم.")
@@ -711,6 +722,8 @@ class DownloaderApp:
         bundled_ffmpeg_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "ffmpeg"
         ffmpeg_location = str(bundled_ffmpeg_dir) if (bundled_ffmpeg_dir / "ffmpeg.exe").exists() else shutil.which("ffmpeg")
         self.downloaded_paths.clear()
+        self.final_downloaded_paths = set()
+        self._download_root = folder
         playlist_url = bool(re.search(r"[?&]list=", url))
         preview_is_playlist = bool(isinstance(self.preview_info, dict) and (self.preview_info.get("_type") == "playlist" or self.preview_info.get("entries")))
         is_playlist = self.playlist_var.get() and (playlist_url or preview_is_playlist)
@@ -727,6 +740,7 @@ class DownloaderApp:
             "outtmpl": output_template,
             "noplaylist": not is_playlist,
             "progress_hooks": [self._progress_hook],
+            "postprocessor_hooks": [self._postprocessor_hook],
             "logger": QueueLogger(self.events),
             "quiet": True,
             "no_warnings": False,
@@ -763,22 +777,66 @@ class DownloaderApp:
         threading.Thread(target=self._download_worker, args=(url, options, folder, quality), daemon=True).start()
 
     def _download_worker(self, url, options, folder, quality):
+        started_at = time.time()
+        before = {}
         try:
+            for path in folder.rglob("*"):
+                if path.is_file():
+                    try:
+                        stat = path.stat()
+                        before[str(path.resolve())] = (stat.st_mtime, stat.st_size)
+                    except OSError:
+                        pass
             with yt_dlp.YoutubeDL(options) as downloader:
-                result = downloader.download([url])
+                info = downloader.extract_info(url, download=True)
+                result = 0 if info else 1
+                self._collect_final_paths(info)
             if self.cancel_event.is_set():
                 self.events.put(("done", False, "تم إيقاف التنزيل بناءً على طلب المستخدم.", "cancelled"))
             else:
-                if result == 0 and quality != "الصوت فقط (MP3)":
-                    self._cleanup_format_fragments()
+                if result == 0:
+                    self._discover_completed_files(folder, before, started_at)
+                    if quality != "الصوت فقط (MP3)":
+                        self._cleanup_format_fragments()
                 self.events.put(("done", result == 0, "اكتمل التنزيل بنجاح." if result == 0 else "انتهت العملية مع وجود مشكلة.", "success" if result == 0 else "error"))
         except Exception as exc:
             cancelled=self.cancel_event.is_set() or "تم إيقاف التنزيل" in str(exc)
             self.events.put(("done", False, "تم إيقاف التنزيل." if cancelled else str(exc), "cancelled" if cancelled else "error"))
 
+    def _collect_final_paths(self, info):
+        if not isinstance(info, dict):
+            return
+        final_path = info.get("filepath")
+        if final_path:
+            path = Path(final_path)
+            if path.exists() and path.is_file() and not re.search(r"\.f\d+(?=\.[^.]+$)", path.name):
+                self.final_downloaded_paths.add(str(path))
+        entries = info.get("entries")
+        if isinstance(entries, (list, tuple)):
+            for entry in entries:
+                self._collect_final_paths(entry)
+
+    def _discover_completed_files(self, folder, before, started_at):
+        allowed = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".mp3", ".m4a", ".opus", ".wav"}
+        for path in folder.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in allowed:
+                continue
+            if re.search(r"\.f\d+(?=\.[^.]+$)", path.name) or path.name.endswith((".part", ".ytdl")):
+                continue
+            try:
+                stat = path.stat()
+                old = before.get(str(path.resolve()))
+                if old is None or stat.st_mtime >= started_at - 2 or old != (stat.st_mtime, stat.st_size):
+                    self.final_downloaded_paths.add(str(path))
+            except OSError:
+                continue
+
     def _cleanup_format_fragments(self):
-        # Remove only yt-dlp format-specific intermediate files when the merged target exists.
-        for raw_path in tuple(self.downloaded_paths):
+        root = getattr(self, "_download_root", None)
+        candidates = set(self.downloaded_paths)
+        if root and root.exists():
+            candidates.update(str(path) for path in root.rglob("*") if path.is_file())
+        for raw_path in tuple(candidates):
             path = Path(raw_path)
             match = re.search(r"\.f\d+(?=\.[^.]+$)", path.name)
             if not match or not path.exists():
@@ -791,6 +849,46 @@ class DownloaderApp:
                     self.events.put(("log", f"تم تنظيف ملف مؤقت: {path.name}"))
                 except OSError as exc:
                     self.events.put(("log", f"تعذر حذف الملف المؤقت {path.name}: {exc}"))
+
+    def _show_completion_dialog(self):
+        paths = sorted(Path(p) for p in self.final_downloaded_paths if Path(p).exists())
+        target_folder = paths[0].parent if paths else Path(self.folder_var.get()).expanduser()
+        dialog = tk.Toplevel(self.root)
+        dialog.title("اكتمل التنزيل")
+        dialog.configure(bg=CARD)
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        dialog.grab_set()
+        frame = tk.Frame(dialog, bg=CARD, padx=24, pady=20)
+        frame.pack(fill="both", expand=True)
+        tk.Label(frame, text="✓", font=("Segoe UI", 26, "bold"), fg=GREEN, bg=CARD).pack()
+        tk.Label(frame, text="اكتمل التنزيل بنجاح", font=("Segoe UI", 14, "bold"), fg=INK, bg=CARD).pack(pady=(4, 6))
+        tk.Label(frame, text=f"تم تنزيل {len(paths)} ملف." if paths else "تم حفظ الملفات في مجلد التنزيل المحدد.",
+                 font=("Segoe UI", 10), fg=MUTED, bg=CARD).pack(pady=(0, 16))
+
+        def browse_downloads():
+            try:
+                if len(paths) == 1:
+                    import subprocess
+                    subprocess.Popen(["explorer.exe", "/select,", str(paths[0])])
+                else:
+                    os.startfile(str(target_folder))
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, f"تعذر فتح مكان الملفات:\n{exc}", parent=dialog)
+
+        buttons = tk.Frame(frame, bg=CARD)
+        buttons.pack(fill="x")
+        tk.Button(buttons, text="استعراض الملفات", command=browse_downloads, bg=ACCENT, fg="white",
+                  activebackground=ACCENT_DARK, activeforeground="white", relief="flat",
+                  padx=16, pady=8, font=("Segoe UI", 10, "bold")).pack(side="right")
+        tk.Button(buttons, text="موافق", command=dialog.destroy, bg="#E9EEF6", fg=INK,
+                  activebackground="#DDE5F0", relief="flat", padx=18, pady=8,
+                  font=("Segoe UI", 10)).pack(side="right", padx=(0, 8))
+        dialog.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - dialog.winfo_width()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - dialog.winfo_height()) // 2
+        dialog.geometry(f"+{max(0,x)}+{max(0,y)}")
+        dialog.wait_window()
 
     def _poll_events(self):
         try:
@@ -821,7 +919,7 @@ class DownloaderApp:
                         self.progress.configure(value=100)
                         self.progress_percent.configure(text="100%")
                         self.root.bell()
-                        messagebox.showinfo(APP_NAME, "اكتمل التنزيل بنجاح!\n\nتم حفظ الملفات في مجلد التنزيل المحدد.")
+                        self._show_completion_dialog()
                     elif outcome == "cancelled":
                         self.status_var.set("تم إيقاف التنزيل.")
                     else:
