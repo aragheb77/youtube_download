@@ -8,7 +8,12 @@ $backup = Join-Path $tempRoot "backup"
 New-Item -ItemType Directory -Force -Path $stage,$backup,$toolsDir | Out-Null
 $headers = @{ "User-Agent" = "ClipNest-Installer/2.0"; "Accept" = "application/vnd.github+json" }
 $nl = [Environment]::NewLine
-function Get-Text([string]$Url) { return (Invoke-WebRequest -Uri $Url -Headers $headers -UseBasicParsing -TimeoutSec 180).Content.Trim() }
+function Get-Text([string]$Url) {
+  $response = Invoke-WebRequest -Uri $Url -Headers $headers -UseBasicParsing -TimeoutSec 180
+  $content = $response.Content
+  if ($content -is [byte[]]) { $content = [System.Text.Encoding]::UTF8.GetString($content) }
+  return ([string]$content).Trim()
+}
 function Get-Sha256([string]$Manifest) {
   $match = [regex]::Match($Manifest, '(?i)\b([0-9a-f]{64})\b')
   if (-not $match.Success) { throw "A valid SHA-256 checksum was not found." }
@@ -66,7 +71,7 @@ function Install-ToolSet {
     $output = & $exe $entry[1] 2>&1
     if ($LASTEXITCODE -ne 0 -or -not ($output -join "")) { throw "The downloaded $($entry[0]) failed its executable check." }
   }
-  $names = @("yt-dlp.exe","deno.exe","ffmpeg.exe","ffprobe.exe")
+  $names = @(Get-ChildItem -Path $stage -File | ForEach-Object { $_.Name })
   try {
     foreach ($name in $names) {
       $old = Join-Path $toolsDir $name
