@@ -5,11 +5,19 @@ on:
   pull_request:
     branches:
       - main
+    paths:
+      - youtube_downloader.py
+      - requirements.txt
+      - tests/**
   push:
     tags:
       - "v*"
     branches:
       - main
+    paths:
+      - youtube_downloader.py
+      - requirements.txt
+      - tests/**
 
 permissions:
   contents: write
