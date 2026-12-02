@@ -269,11 +269,11 @@ pub async fn download(app: AppHandle, state: State<'_, DownloadState>, request: 
         cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]);
     } else {
         let format = match request.quality.as_str() {
-            "1080p" => "bv*[height<=1080]+ba/b[height<=1080]",
-            "720p" => "bv*[height<=720]+ba/b[height<=720]",
-            "480p" => "bv*[height<=480]+ba/b[height<=480]",
-            "360p" => "bv*[height<=360]+ba/b[height<=360]",
-            _ => "bv*+ba/b",
+            "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
+            "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]",
+            "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]",
+            "360p" => "bestvideo[height<=360]+bestaudio/best[height<=360]",
+            _ => "bestvideo+bestaudio/best",
         };
         cmd.args(["-f", format]);
     }
