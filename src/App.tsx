@@ -65,7 +65,7 @@ export default function App() {
     finally { setToolsBusy(false); }
   }
   async function reinstallTools(){
-    if(toolsReady===true&&!window.confirm(lang==="ar"?"الأدوات الحالية تعمل بالفعل. هل تريد إعادة تنزيل وتثبيت yt-dlp وFFmpeg؟ اختر إلغاء للاحتفاظ بالنسخ الحالية.":"The installed tools are already available. Re-download and reinstall yt-dlp and FFmpeg? Choose Cancel to keep the current versions.")) return;
+    if(toolsReady===true&&!window.confirm(lang==="ar"?"أدوات التنزيل موجودة وتعمل بالفعل. موافق لإعادة تنزيل وتثبيت yt-dlp وFFmpeg وDeno، أو إلغاء للاحتفاظ بالنسخ الحالية.":"Download tools are already installed and working. Choose OK to download and reinstall yt-dlp, FFmpeg and Deno, or Cancel to keep the current tools.")) return;
     await installTools(true);
   }
   async function startDownload(){
