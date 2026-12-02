@@ -401,7 +401,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         let mut buffer = Vec::new();
         loop {
             buffer.clear();
-            match reader.read_until(b'\\n', &mut buffer).await {
+            match reader.read_until(b'\n', &mut buffer).await {
                 Ok(0) => break,
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buffer).trim_end().to_string();
