@@ -1,7 +1,8 @@
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "Continue"
 Add-Type -AssemblyName System.Windows.Forms
-$toolsDir = Join-Path $env:LOCALAPPDATA "com.ragheb.clipnest\tools"
+$toolsDir = if ($env:CLIPNEST_TOOLS_DIR) { $env:CLIPNEST_TOOLS_DIR } else { Join-Path $env:LOCALAPPDATA "com.ragheb.clipnest\tools" }
+$nonInteractive = $env:CLIPNEST_NONINTERACTIVE -eq "1"
 $tempRoot = Join-Path $env:TEMP ("ClipNest-Tools-" + [guid]::NewGuid().ToString("N"))
 $stage = Join-Path $tempRoot "stage"
 $backup = Join-Path $tempRoot "backup"
@@ -105,6 +106,7 @@ try {
   if ($allReady) {
     Write-Host "All required tools are already installed and working." -ForegroundColor Green
     $message = "ClipNest download tools are already installed and working." + $nl + $nl + "Yes: Download and reinstall all tools" + $nl + "No: Keep existing tools and continue"
+    if ($nonInteractive) { exit 0 }
     $choice = [System.Windows.Forms.MessageBox]::Show($message,"ClipNest - Download engine",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question)
     if ($choice -eq [System.Windows.Forms.DialogResult]::No) { exit 0 }
   }
@@ -113,9 +115,12 @@ try {
       Install-ToolSet
       Write-Progress -Activity "ClipNest setup" -Completed
       Write-Host "[4/4] Installation complete. All tools passed executable checks." -ForegroundColor Green
-      [System.Windows.Forms.MessageBox]::Show("ClipNest download engine was installed and verified successfully.","ClipNest",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+      if (-not $nonInteractive) {
+        [System.Windows.Forms.MessageBox]::Show("ClipNest download engine was installed and verified successfully.","ClipNest",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+      }
       exit 0
     } catch {
+      if ($nonInteractive) { throw }
       $message = "Could not install ClipNest download tools." + $nl + $nl + $_.Exception.Message + $nl + $nl + "Check your internet connection and choose Retry, or Cancel to stop installation."
       $choice = [System.Windows.Forms.MessageBox]::Show($message,"ClipNest - Download engine",[System.Windows.Forms.MessageBoxButtons]::RetryCancel,[System.Windows.Forms.MessageBoxIcon]::Error)
       if ($choice -ne [System.Windows.Forms.DialogResult]::Retry) { exit 1 }
