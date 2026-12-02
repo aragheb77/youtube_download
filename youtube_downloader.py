@@ -49,6 +49,15 @@ class DownloaderApp:
         self.root.configure(bg=BG)
         self.events: queue.Queue = queue.Queue()
         self.busy = False
+        self.cancel_requested = False
+        self._changing_controls = False
+        self._last_url = ""
+        self._last_folder = str(Path.home() / "Downloads")
+        self._last_quality = "أفضل جودة"
+        self._last_playlist = False
+        self._last_numbering = False
+        self.preview_info = None
+        self.quality_sizes = {}
         self.output_dir = str(Path.home() / "Downloads")
         self.preview_after_id = None
         self.preview_token = 0
@@ -99,6 +108,7 @@ class DownloaderApp:
         self.url_entry.bind("<Control-V>", self._paste_key)
         self.url_entry.bind("<Shift-Insert>", self._paste_key)
         self.url_var.trace_add("write", self._url_changed)
+        self.folder_var.trace_add("write", self._folder_changed)
         tk.Label(url_card, text="الصق الرابط أو اكتبه — ستظهر معاينة الفيديو تلقائيًا", font=("Segoe UI", 9), fg=MUTED, bg=CARD).pack(anchor="w", pady=(8, 0))
 
         preview_card = self._card(page)
@@ -131,6 +141,23 @@ class DownloaderApp:
         self.quality = ttk.Combobox(quality_box, textvariable=self.quality_var, state="readonly", width=19,
             values=["أفضل جودة", "1080p", "720p", "480p", "360p", "الصوت فقط (MP3)"])
         self.quality.pack(anchor="w")
+        self.quality.bind("<<ComboboxSelected>>", self._quality_changed)
+        self.quality_size_label = tk.Label(quality_box, text="الحجم المتوقع: —", font=("Segoe UI", 8),
+                                           fg=MUTED, bg=CARD, anchor="w")
+        self.quality_size_label.pack(anchor="w", pady=(4, 0))
+        self.playlist_var = tk.BooleanVar(value=True)
+        self.numbering_var = tk.BooleanVar(value=True)
+        playlist_row = tk.Frame(settings, bg=CARD)
+        playlist_row.pack(fill="x", pady=(10, 0))
+        tk.Checkbutton(playlist_row, text="تنزيل Playlist كاملة في مجلد باسمها",
+                      variable=self.playlist_var, bg=CARD, fg=INK, activebackground=CARD,
+                      selectcolor="#EEF2FF", font=("Segoe UI", 9), command=self._playlist_changed).pack(side="left")
+        tk.Checkbutton(playlist_row, text="ترقيم الملفات حسب ترتيبها (01، 02، ...)",
+                      variable=self.numbering_var, bg=CARD, fg=INK, activebackground=CARD,
+                      selectcolor="#EEF2FF", font=("Segoe UI", 9), command=self._numbering_changed).pack(side="left", padx=(16, 0))
+        self.size_summary = tk.Label(settings, text="الأحجام التقريبية لكل جودة هتظهر بعد تحليل الرابط.",
+                                     font=("Segoe UI", 8), fg=MUTED, bg=CARD, anchor="w", justify="left")
+        self.size_summary.pack(fill="x", pady=(7, 0))
 
         folder_box = tk.Frame(settings_row, bg=CARD)
         folder_box.pack(side="left", fill="x", expand=True)
@@ -150,6 +177,10 @@ class DownloaderApp:
             font=("Segoe UI", 11, "bold"), bg=ACCENT, fg="white", activebackground=ACCENT_DARK,
             activeforeground="white", relief="flat", cursor="hand2", padx=24, pady=11)
         self.download_btn.pack(side="left")
+        self.cancel_btn = tk.Button(action_row, text="إلغاء التنزيل", command=self._cancel_download,
+            font=("Segoe UI", 10, "bold"), bg="#FDECEC", fg="#B42318", activebackground="#FBD5D5",
+            relief="flat", cursor="hand2", padx=15, pady=11, state="disabled")
+        self.cancel_btn.pack(side="left", padx=(9, 0))
         tk.Button(action_row, text="فتح مجلد التنزيل", command=self._open_folder, font=("Segoe UI", 10, "bold"),
                   bg="#E8EDF5", fg=INK, activebackground="#DDE4EF", relief="flat", cursor="hand2", padx=15, pady=11).pack(side="left", padx=9)
         tk.Label(action_row, text="مجاني • بدون اشتراك", font=("Segoe UI", 9, "bold"), fg=GREEN, bg=BG).pack(side="right", anchor="center")
@@ -222,6 +253,24 @@ class DownloaderApp:
             self.thumb_label.configure(image="", text="▶")
             self.preview_photo = None
             return
+        if self.busy and value != self._last_url and not self._changing_controls:
+            if not self._ask_stop_for_change("تغيير الرابط"):
+                self._changing_controls = True
+                self.url_var.set(self._last_url)
+                self._changing_controls = False
+                return
+            self._last_url = value
+        # Clear the previous preview immediately; never leave stale thumbnail/details visible.
+        self.preview_title.configure(text="جارٍ جلب بيانات الرابط الجديد...")
+        self.preview_channel.configure(text="يتم التحقق من الرابط")
+        self.preview_duration.configure(text="المدة: —")
+        self.preview_status.configure(text="جاري تحميل المعاينة", fg=ACCENT)
+        self.thumb_label.configure(image="", text="▶", width=19, height=6)
+        self.preview_photo = None
+        self.preview_info = None
+        self.quality_sizes = {}
+        self.quality_size_label.configure(text="الحجم المتوقع: جارٍ الحساب...")
+        self.size_summary.configure(text="جارٍ تقدير أحجام الجودة...")
         if not value.startswith(("https://", "http://")):
             self.preview_title.configure(text="الرابط لا يبدو صالحًا")
             self.preview_status.configure(text="تأكد من نسخ رابط YouTube كاملًا", fg="#C24141")
@@ -237,9 +286,11 @@ class DownloaderApp:
 
     def _preview_worker(self, url, token):
         try:
-            options = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
+            options = {"quiet": True, "no_warnings": True, "skip_download": True,
+                       "noplaylist": not self.playlist_var.get(), "extract_flat": False}
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(url, download=False)
+            sizes = self._estimate_quality_sizes(info)
             title = info.get("title") or "عنوان غير متاح"
             channel = info.get("channel") or info.get("uploader") or "القناة غير متاحة"
             duration = info.get("duration")
@@ -250,9 +301,9 @@ class DownloaderApp:
                 request = urllib.request.Request(thumb_url, headers={"User-Agent": "Mozilla/5.0"})
                 with urllib.request.urlopen(request, timeout=12) as response:
                     thumb = response.read(2_000_000)
-            self.events.put(("preview", token, url, title, channel, duration_text, thumb, None))
+            self.events.put(("preview", token, url, title, channel, duration_text, thumb, None, sizes, info))
         except Exception as exc:
-            self.events.put(("preview", token, url, "", "", "—", None, str(exc)))
+            self.events.put(("preview", token, url, "", "", "—", None, str(exc), {}, None))
 
     @staticmethod
     def _format_duration(seconds):
@@ -264,7 +315,7 @@ class DownloaderApp:
         return f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
 
     def _show_preview(self, event):
-        _, token, url, title, channel, duration, thumb, error = event
+        _, token, url, title, channel, duration, thumb, error, sizes, info = event
         if token != self.preview_token or url != self.url_var.get().strip():
             return
         if error:
@@ -274,6 +325,9 @@ class DownloaderApp:
             self.preview_status.configure(text="راجع الرابط وحاول مرة أخرى", fg="#C24141")
             self._log(f"تعذر عرض المعاينة: {error}")
             return
+        self.preview_info = info
+        self.quality_sizes = sizes
+        self._refresh_size_labels()
         self.preview_title.configure(text=title)
         self.preview_channel.configure(text=channel)
         self.preview_duration.configure(text=f"المدة: {duration}")
@@ -288,6 +342,112 @@ class DownloaderApp:
                 self.thumb_label.configure(image="", text="▶")
         else:
             self.thumb_label.configure(image="", text="▶")
+
+    @staticmethod
+    def _format_size(value):
+        if not value or value <= 0:
+            return "—"
+        value=float(value)
+        for unit in ("B","KB","MB","GB","TB"):
+            if value < 1024 or unit == "TB":
+                return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+            value /= 1024
+        return "—"
+
+    def _estimate_quality_sizes(self, info):
+        caps = {"أفضل جودة": None, "1080p":1080, "720p":720, "480p":480, "360p":360}
+        entries = info.get("entries") if isinstance(info, dict) else None
+        videos = [e for e in entries if isinstance(e, dict)] if entries else [info]
+        totals = {key:0 for key in caps}
+        known = {key:False for key in caps}
+        for video in videos:
+            formats = video.get("formats") or []
+            for label, cap in caps.items():
+                candidates = [x for x in formats if x.get("vcodec") not in (None,"none")
+                              and (cap is None or not x.get("height") or x.get("height") <= cap)]
+                if not candidates:
+                    continue
+                candidates.sort(key=lambda x: ((x.get("height") or 0), (x.get("tbr") or 0)), reverse=True)
+                vf=candidates[0]
+                vsize=vf.get("filesize") or vf.get("filesize_approx")
+                audio_candidates=[x for x in formats if x.get("vcodec")=="none" and x.get("acodec") not in (None,"none")]
+                audio_candidates.sort(key=lambda x:(x.get("abr") or 0),reverse=True)
+                asize=(audio_candidates[0].get("filesize") or audio_candidates[0].get("filesize_approx")) if audio_candidates else 0
+                estimate=(vsize or 0)+(asize or 0)
+                if estimate:
+                    totals[label]+=estimate
+                    known[label]=True
+        for label in ("أفضل جودة","1080p","720p","480p","360p"):
+            if not known[label]:
+                totals[label]=None
+        return totals
+
+    def _refresh_size_labels(self):
+        selected=self.quality_var.get()
+        if selected=="الصوت فقط (MP3)":
+            size="الحجم غير متاح للتقدير قبل اختيار مسار الصوت"
+        else:
+            size=self._format_size(self.quality_sizes.get(selected))
+        self.quality_size_label.configure(text=f"الحجم المتوقع: {size} (تقريبي)")
+        order=["أفضل جودة","1080p","720p","480p","360p"]
+        lines=[f"{q}: {self._format_size(self.quality_sizes.get(q))}" for q in order]
+        self.size_summary.configure(text="الأحجام التقريبية:  "+"  |  ".join(lines))
+
+    def _quality_changed(self, _event=None):
+        if self.busy and self.quality_var.get()!=self._last_quality:
+            if not self._ask_stop_for_change("تغيير الجودة"):
+                self._changing_controls=True
+                self.quality_var.set(self._last_quality)
+                self._changing_controls=False
+                return
+            self._last_quality=self.quality_var.get()
+        self._refresh_size_labels()
+
+    def _playlist_changed(self):
+        if self.busy and self.playlist_var.get()!=self._last_playlist:
+            if not self._ask_stop_for_change("تغيير إعداد Playlist"):
+                self._changing_controls=True
+                self.playlist_var.set(self._last_playlist)
+                self._changing_controls=False
+                return
+            self._last_playlist=self.playlist_var.get()
+
+    def _numbering_changed(self):
+        if self.busy and self.numbering_var.get()!=self._last_numbering:
+            if not self._ask_stop_for_change("تغيير ترقيم الملفات"):
+                self._changing_controls=True
+                self.numbering_var.set(self._last_numbering)
+                self._changing_controls=False
+                return
+            self._last_numbering=self.numbering_var.get()
+
+    def _folder_changed(self, *_):
+        value=self.folder_var.get()
+        if self._changing_controls or not self.busy or value==self._last_folder:
+            return
+        if not self._ask_stop_for_change("تغيير مجلد الحفظ"):
+            self._changing_controls=True
+            self.folder_var.set(self._last_folder)
+            self._changing_controls=False
+        else:
+            self._last_folder=value
+
+    def _ask_stop_for_change(self, change_name):
+        answer=messagebox.askyesno(APP_NAME,
+            f"فيه تنزيل شغال. هل تريد إيقاف التنزيل الحالي لتطبيق {change_name}؟\n\n"
+            "اختيار «لا» هيخلّي التنزيل يكمل والإعداد الحالي يفضل كما هو.")
+        if answer:
+            self.cancel_requested=True
+            self.status_var.set("جارٍ إيقاف التنزيل لتطبيق التغيير...")
+        return answer
+
+    def _cancel_download(self):
+        if not self.busy:
+            return
+        if messagebox.askyesno(APP_NAME,"هل تريد إيقاف التنزيل الحالي؟"):
+            self.cancel_requested=True
+            self.status_var.set("جارٍ إيقاف التنزيل...")
+            self._log("طلب المستخدم إيقاف التنزيل.")
 
     def _log(self, text: str):
         self.log.configure(state="normal")
@@ -314,6 +474,8 @@ class DownloaderApp:
             messagebox.showinfo(APP_NAME, str(folder))
 
     def _progress_hook(self, data):
+        if self.cancel_requested:
+            raise yt_dlp.utils.DownloadError("تم إيقاف التنزيل بناءً على طلب المستخدم.")
         if data.get("status") == "downloading":
             total = data.get("total_bytes") or data.get("total_bytes_estimate")
             downloaded = data.get("downloaded_bytes", 0)
@@ -359,10 +521,17 @@ class DownloaderApp:
         bundled_ffmpeg_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "ffmpeg"
         ffmpeg_location = str(bundled_ffmpeg_dir) if (bundled_ffmpeg_dir / "ffmpeg.exe").exists() else shutil.which("ffmpeg")
         self.downloaded_paths.clear()
+        is_playlist = self.playlist_var.get()
+        if is_playlist and self.numbering_var.get():
+            output_template = str(folder / "%(playlist_title)s" / "%(playlist_index)02d - %(title).160B [%(id)s].%(ext)s")
+        elif is_playlist:
+            output_template = str(folder / "%(playlist_title)s" / "%(title).160B [%(id)s].%(ext)s")
+        else:
+            output_template = str(folder / "%(title).160B [%(id)s].%(ext)s")
         options = {
             "format": fmt,
-            "outtmpl": str(folder / "%(title).160B [%(id)s].%(ext)s"),
-            "noplaylist": True,
+            "outtmpl": output_template,
+            "noplaylist": not is_playlist,
             "progress_hooks": [self._progress_hook],
             "logger": QueueLogger(self.events),
             "quiet": True,
@@ -379,7 +548,14 @@ class DownloaderApp:
         if ffmpeg_location:
             options["ffmpeg_location"] = ffmpeg_location
         self.busy = True
+        self.cancel_requested = False
+        self._last_url = url
+        self._last_folder = self.folder_var.get()
+        self._last_quality = quality
+        self._last_playlist = self.playlist_var.get()
+        self._last_numbering = self.numbering_var.get()
         self.download_btn.configure(state="disabled", text="جارٍ التنزيل...")
+        self.cancel_btn.configure(state="normal")
         self.progress.configure(value=0)
         self.progress_percent.configure(text="0%")
         self.status_var.set("جارٍ بدء التنزيل...")
@@ -390,11 +566,15 @@ class DownloaderApp:
         try:
             with yt_dlp.YoutubeDL(options) as downloader:
                 result = downloader.download([url])
-            if result == 0 and quality != "الصوت فقط (MP3)":
-                self._cleanup_format_fragments()
-            self.events.put(("done", result == 0, "اكتمل التنزيل بنجاح." if result == 0 else "انتهت العملية مع وجود مشكلة."))
+            if self.cancel_requested:
+                self.events.put(("done", False, "تم إيقاف التنزيل بناءً على طلب المستخدم.", "cancelled"))
+            else:
+                if result == 0 and quality != "الصوت فقط (MP3)":
+                    self._cleanup_format_fragments()
+                self.events.put(("done", result == 0, "اكتمل التنزيل بنجاح." if result == 0 else "انتهت العملية مع وجود مشكلة.", "success" if result == 0 else "error"))
         except Exception as exc:
-            self.events.put(("done", False, str(exc)))
+            cancelled=self.cancel_requested or "تم إيقاف التنزيل" in str(exc)
+            self.events.put(("done", False, "تم إيقاف التنزيل." if cancelled else str(exc), "cancelled" if cancelled else "error"))
 
     def _cleanup_format_fragments(self):
         # Remove only yt-dlp format-specific intermediate files when the merged target exists.
@@ -427,13 +607,19 @@ class DownloaderApp:
                     self.status_var.set(event[2])
                 elif kind == "done":
                     self.busy = False
+                    self.cancel_requested = False
                     self.download_btn.configure(state="normal", text="▶   بدء التنزيل")
+                    self.cancel_btn.configure(state="disabled")
                     self.status_var.set(event[2])
                     self._log(event[2])
-                    if event[1]:
+                    outcome=event[3] if len(event)>3 else ("success" if event[1] else "error")
+                    if outcome == "success" and event[1]:
                         self.progress.configure(value=100)
                         self.progress_percent.configure(text="100%")
                         self.root.bell()
+                        messagebox.showinfo(APP_NAME, "اكتمل التنزيل بنجاح!\n\nتم حفظ الملفات في مجلد التنزيل المحدد.")
+                    elif outcome == "cancelled":
+                        self.status_var.set("تم إيقاف التنزيل.")
                     else:
                         messagebox.showerror(APP_NAME, f"تعذر إكمال التنزيل:\n{event[2]}\n\nراجع سجل العملية.")
         except queue.Empty:
