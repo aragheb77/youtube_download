@@ -16,6 +16,7 @@ pub struct PreviewResult {
     entries: Vec<PlaylistItem>, sizes: Value, video_url: String,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DownloadRequest {
     url: String, mode: String, quality: String, folder: String,
     playlist_folder: bool, numbering: bool,
@@ -214,8 +215,11 @@ pub async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), Stri
 #[tauri::command]
 pub fn reveal_path(path: String) -> Result<(), String> {
     let p = PathBuf::from(path);
-    let target = if p.is_file() { p } else { p };
-    Command::new("explorer.exe").arg(target).spawn().map_err(|e| e.to_string())?;
+    if p.is_file() {
+        Command::new("explorer.exe").arg("/select,").arg(p).spawn().map_err(|e| e.to_string())?;
+    } else {
+        Command::new("explorer.exe").arg(p).spawn().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 pub fn run() {
