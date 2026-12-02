@@ -16,12 +16,14 @@ pub struct PreviewResult {
     title: String, channel: String, duration: Option<f64>, thumbnail: Option<String>,
     is_playlist: bool, playlist_title: Option<String>, playlist_count: usize,
     entries: Vec<PlaylistItem>, sizes: Value, video_url: String,
+    partial_download_supported: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadRequest {
     url: String, mode: String, quality: String, folder: String,
     playlist_folder: bool, numbering: bool,
+    start_seconds: Option<f64>, end_seconds: Option<f64>,
 }
 
 #[cfg(windows)]
@@ -268,6 +270,13 @@ async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewRes
         }
     }).collect();
     let sizes = estimate_sizes(&video, if want_list { &raw_entries } else { &[] });
+    let partial_download_supported = !is_playlist
+        && video.get("duration").and_then(Value::as_f64).is_some_and(|d| d > 1.0)
+        && video.get("formats").and_then(Value::as_array).is_some_and(|formats| formats.iter().any(|f| {
+            f.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with("http"))
+                && f.get("protocol").and_then(Value::as_str).is_some_and(|p| matches!(p, "https" | "http" | "http_dash_segments" | "m3u8_native" | "m3u8"))
+        }))
+        && tool_path(&app, "ffmpeg.exe").is_ok();
     Ok(PreviewResult {
         title: video.get("title").and_then(Value::as_str).unwrap_or("Video").to_string(),
         channel: video.get("channel").or_else(|| video.get("uploader")).and_then(Value::as_str).unwrap_or("").to_string(),
@@ -275,6 +284,7 @@ async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewRes
         thumbnail: video.get("thumbnail").and_then(Value::as_str).map(str::to_string),
         is_playlist, playlist_title: meta.get("title").and_then(Value::as_str).map(str::to_string),
         playlist_count: raw_entries.len(), entries, sizes, video_url: first_url,
+        partial_download_supported,
     })
 }
 #[tauri::command]
@@ -293,6 +303,15 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     validate_url(&request.url)?;
     let playlist = request.mode == "playlist";
     if playlist && !request.url.contains("list=") { return Err("This URL does not contain a playlist.".into()); }
+    if request.start_seconds.is_some() || request.end_seconds.is_some() {
+        if playlist { return Err("Partial download is available for single videos only.".into()); }
+        let (Some(start), Some(end)) = (request.start_seconds, request.end_seconds) else {
+            return Err("Enter both the start and end times for a partial download.".into());
+        };
+        if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
+            return Err("The partial download range is invalid. End time must be after start time.".into());
+        }
+    }
     state.cancelled.store(false, Ordering::SeqCst);
     let exe = tool_path(&app, "yt-dlp.exe")?;
     let ffmpeg = tool_path(&app, "ffmpeg.exe")?;
@@ -311,6 +330,9 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         .arg(ffmpeg.parent().unwrap_or(&ffmpeg))
         .arg("--output").arg(template).arg("--paths").arg(&folder);
     if playlist { cmd.args(["--yes-playlist", "--ignore-errors"]); } else { cmd.arg("--no-playlist"); }
+    if let (Some(start), Some(end)) = (request.start_seconds, request.end_seconds) {
+        cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}"));
+    }
     if request.quality == "MP3" {
         cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]);
     } else {
@@ -330,14 +352,24 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     });
     let err_task = tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await { emit_output(&app2, &line); }
+        let mut captured = Vec::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if !line.trim().is_empty() { captured.push(line.clone()); }
+            emit_output(&app2, &line);
+        }
+        captured
     });
     let status = child.wait().await.map_err(|e| e.to_string())?;
-    let _ = out_task.await; let _ = err_task.await;
+    let _ = out_task.await;
+    let error_lines = err_task.await.unwrap_or_default();
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
     if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
     if status.success() { let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy()})); Ok(()) }
-    else { Err(format!("yt-dlp exited with code {:?}.", status.code())) }
+    else {
+        let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\\n");
+        if detail.is_empty() { Err(format!("yt-dlp failed (exit code {:?}). Check your connection, video availability, or yt-dlp version.", status.code())) }
+        else { Err(format!("yt-dlp failed (exit code {:?}):\\n{}", status.code(), detail)) }
+    }
 }
 fn emit_output(app: &AppHandle, line: &str) {
     if let Some(index) = line.find("__CLIPNEST_PROGRESS__") {
