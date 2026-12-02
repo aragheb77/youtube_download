@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{path::PathBuf, process::Stdio, sync::Mutex, time::Duration};
+use std::{path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{io::{AsyncBufReadExt, BufReader}, process::Command, time::timeout};
 
 #[derive(Default)]
-pub struct DownloadState { pid: Mutex<Option<u32>> }
+pub struct DownloadState { pid: Mutex<Option<u32>>, cancelled: AtomicBool }
 
 #[derive(Serialize)]
 pub struct PlaylistItem { id: String, title: String, duration: Option<f64>, url: String }
@@ -126,6 +126,11 @@ pub async fn preview(app: AppHandle, url: String, mode: String) -> Result<Previe
     })
 }
 #[tauri::command]
+pub fn default_folder() -> String {
+    std::env::var("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads").to_string_lossy().to_string())
+        .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().to_string())
+}
+#[tauri::command]
 pub fn choose_folder() -> Option<String> {
     rfd::FileDialog::new().set_title("Choose download folder").pick_folder().map(|p| p.to_string_lossy().to_string())
 }
@@ -134,6 +139,7 @@ pub async fn download(app: AppHandle, state: State<'_, DownloadState>, request: 
     validate_url(&request.url)?;
     let playlist = request.mode == "playlist";
     if playlist && !request.url.contains("list=") { return Err("This URL does not contain a playlist.".into()); }
+    state.cancelled.store(false, Ordering::SeqCst);
     let exe = tool_path(&app, "yt-dlp.exe")?;
     let ffmpeg = tool_path(&app, "ffmpeg.exe")?;
     let folder = PathBuf::from(&request.folder);
@@ -181,6 +187,7 @@ pub async fn download(app: AppHandle, state: State<'_, DownloadState>, request: 
     let status = child.wait().await.map_err(|e| e.to_string())?;
     let _ = out_task.await; let _ = err_task.await;
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
+    if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
     if status.success() { let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy()})); Ok(()) }
     else { Err(format!("yt-dlp exited with code {:?}. Check the activity log.", status.code())) }
 }
@@ -195,6 +202,7 @@ fn emit_output(app: &AppHandle, line: &str) {
 }
 #[tauri::command]
 pub async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> {
+    state.cancelled.store(true, Ordering::SeqCst);
     let pid = *state.pid.lock().map_err(|_| "Process state is unavailable.")?;
     if let Some(pid) = pid {
         let status = Command::new("taskkill.exe").args(["/PID", &pid.to_string(), "/T", "/F"]).status().await
@@ -212,6 +220,6 @@ pub fn reveal_path(path: String) -> Result<(), String> {
 }
 pub fn run() {
     tauri::Builder::default().manage(DownloadState::default())
-        .invoke_handler(tauri::generate_handler![preview, download, cancel_download, choose_folder, reveal_path])
+        .invoke_handler(tauri::generate_handler![preview, download, cancel_download, default_folder, choose_folder, reveal_path])
         .run(tauri::generate_context!()).expect("error while running ClipNest");
 }
