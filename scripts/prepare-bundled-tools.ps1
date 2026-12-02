@@ -23,7 +23,10 @@ $denoAssetName = "deno-x86_64-pc-windows-msvc.zip"
 $denoAsset = $denoRelease.assets | Where-Object { $_.name -eq $denoAssetName } | Select-Object -First 1
 if (-not $denoAsset) { throw "Deno Windows x64 asset is missing." }
 $denoChecksumUrl = "https://github.com/denoland/deno/releases/download/$($denoRelease.tag_name)/$denoAssetName.sha256sum"
-$denoHash = (Get-Text $denoChecksumUrl -split '\s+')[0]
+$denoChecksum = Get-Text $denoChecksumUrl
+$denoMatch = [regex]::Match($denoChecksum, '(?i)\b([0-9a-f]{64})\b')
+if (-not $denoMatch.Success) { throw "Deno SHA-256 checksum is missing or invalid." }
+$denoHash = $denoMatch.Groups[1].Value.ToLowerInvariant()
 $denoZip = Join-Path $temp $denoAssetName
 Download-Verified $denoAsset.browser_download_url $denoZip $denoHash
 Expand-Archive -Path $denoZip -DestinationPath $temp -Force
