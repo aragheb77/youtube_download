@@ -267,6 +267,11 @@ class DownloaderApp:
             is_playlist = self.mode_tabs.index(self.mode_tabs.select()) == 1
         except tk.TclError:
             is_playlist = False
+        if self.busy and is_playlist != self._last_playlist:
+            if not self._ask_stop_for_change("تغيير نوع التنزيل"):
+                self.mode_tabs.select(self.playlist_tab if self._last_playlist else self.single_tab)
+                return
+            self.cancel_event.set()
         self.playlist_var.set(is_playlist)
         if is_playlist:
             self.playlist_options.pack(fill="x", pady=(13, 0))
@@ -274,6 +279,9 @@ class DownloaderApp:
             self.playlist_options.pack_forget()
         if self.preview_info is not None:
             self._refresh_size_labels()
+        url = self.url_var.get().strip()
+        if url and not self.busy:
+            self._url_changed()
 
     def _card(self, parent):
         card = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
@@ -366,6 +374,9 @@ class DownloaderApp:
             if not isinstance(info, dict):
                 raise ValueError("تعذر قراءة معلومات الرابط.")
             entries = info.get("entries")
+            if entries is not None:
+                entries = list(entries)
+                info["entries"] = entries
             first_video = next((item for item in entries or [] if isinstance(item, dict)), None)
             preview = first_video if is_playlist_url and first_video else info
             sizes = self._estimate_quality_sizes(info)
@@ -474,6 +485,8 @@ class DownloaderApp:
     def _estimate_quality_sizes(self, info):
         caps = {"أفضل جودة": None, "1080p": 1080, "720p": 720, "480p": 480, "360p": 360}
         entries = info.get("entries") if isinstance(info, dict) else None
+        if entries is not None and not isinstance(entries, list):
+            entries = list(entries)
         videos = [entry for entry in entries if isinstance(entry, dict)] if entries is not None else [info]
         expected_count = len(entries) if entries is not None else len(videos)
         totals = {key: 0 for key in caps}
@@ -484,8 +497,14 @@ class DownloaderApp:
             formats = video.get("formats") or []
             audio_formats = [x for x in formats if x.get("acodec") not in (None, "none")]
             audio_formats.sort(key=lambda x: (x.get("abr") or 0, x.get("filesize") or x.get("filesize_approx") or 0), reverse=True)
-            audio_size = next(((x.get("filesize") or x.get("filesize_approx")) for x in audio_formats
-                               if x.get("filesize") or x.get("filesize_approx")), None)
+            duration = video.get("duration") or 0
+            def estimated_bytes(fmt):
+                exact = fmt.get("filesize") or fmt.get("filesize_approx")
+                if exact:
+                    return exact
+                bitrate = fmt.get("tbr") or fmt.get("abr")
+                return int(duration * bitrate * 1000 / 8) if duration and bitrate else None
+            audio_size = next((estimated_bytes(x) for x in audio_formats if estimated_bytes(x)), None)
             if audio_size:
                 audio_total += audio_size
                 audio_known += 1
@@ -495,7 +514,7 @@ class DownloaderApp:
                 if not candidates: continue
                 candidates.sort(key=lambda x: (x.get("height") or 0, x.get("acodec") not in (None, "none"), x.get("tbr") or 0), reverse=True)
                 chosen = candidates[0]
-                video_size = chosen.get("filesize") or chosen.get("filesize_approx")
+                video_size = estimated_bytes(chosen)
                 if not video_size: continue
                 if chosen.get("acodec") not in (None, "none"): estimate = video_size
                 elif audio_size: estimate = video_size + audio_size
@@ -503,7 +522,9 @@ class DownloaderApp:
                 totals[label] += estimate
                 known[label] += 1
         result = {label: totals[label] if expected_count and known[label] == expected_count else None for label in caps}
-        result["الصوت فقط (MP3)"] = audio_total if expected_count and audio_known == expected_count else None
+        mp3_total = sum(int((video.get("duration") or 0) * 192000 / 8) for video in videos if video.get("duration"))
+        mp3_known = sum(1 for video in videos if video.get("duration"))
+        result["الصوت فقط (MP3)"] = mp3_total if expected_count and mp3_known == expected_count else (audio_total if expected_count and audio_known == expected_count else None)
         return result
 
     def _refresh_size_labels(self):
@@ -645,6 +666,9 @@ class DownloaderApp:
         url = self.url_var.get().strip()
         if not url.startswith(("https://", "http://")):
             messagebox.showwarning(APP_NAME, "أدخل رابط فيديو صحيحًا.")
+            return
+        if self.playlist_var.get() and not re.search(r"[?&]list=", url):
+            messagebox.showwarning(APP_NAME, "تبويب Playlist محتاج رابط قائمة تشغيل يحتوي على list=.")
             return
         folder = Path(self.folder_var.get()).expanduser()
         try:
