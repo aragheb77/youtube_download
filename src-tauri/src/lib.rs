@@ -182,8 +182,13 @@ fn estimate_sizes(info: &Value, entries: &[Value]) -> Value {
         }).collect();
         candidates.sort_by_key(|f| f.get("height").and_then(Value::as_i64).unwrap_or(0));
         let selected = candidates.last().copied();
-        let bitrate = selected.and_then(|f| f.get("tbr").and_then(Value::as_f64))
-            .unwrap_or(fallback);
+        let video_bitrate = selected.and_then(|f| f.get("tbr").and_then(Value::as_f64)).unwrap_or(fallback);
+        let selected_is_video_only = selected.is_some_and(|f| f.get("acodec").and_then(Value::as_str).unwrap_or("none") == "none");
+        let audio_bitrate = formats.iter().filter(|f| {
+            f.get("vcodec").and_then(Value::as_str).unwrap_or("none") == "none"
+                && f.get("acodec").and_then(Value::as_str).unwrap_or("none") != "none"
+        }).filter_map(|f| f.get("abr").and_then(Value::as_f64)).max_by(|a,b| a.total_cmp(b)).unwrap_or(160.0);
+        let bitrate = video_bitrate + if selected_is_video_only { audio_bitrate } else { 0.0 };
         let total_duration: f64 = if entries.is_empty() { duration } else {
             entries.iter().map(|e| e.get("duration").and_then(Value::as_f64).unwrap_or(0.0)).sum()
         };
@@ -339,6 +344,12 @@ mod tests {
         assert!(validate_url("https://youtube.com/playlist?list=abc").is_ok());
         assert!(validate_url("https://example.com/watch?v=abc").is_err());
         assert!(validate_url("file:///C:/private.txt").is_err());
+    }
+    #[test]
+    fn official_checksum_manifest_parser_finds_exact_tool() {
+        let sums = "abcdef0123456789  yt-dlp.exe\\n1111111111111111  another.exe";
+        assert_eq!(expected_hash(sums, "yt-dlp.exe").unwrap(), "abcdef0123456789");
+        assert!(expected_hash(sums, "ffmpeg.exe").is_err());
     }
     #[test]
     fn flat_playlist_ids_resolve_to_watch_urls() {
