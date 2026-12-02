@@ -383,7 +383,7 @@ class DownloaderApp:
         videos = [entry for entry in entries if isinstance(entry, dict)] if entries else [info]
         totals = {key: 0 for key in caps}
         known = {key: 0 for key in caps}
-        count = len(videos)
+        count = len(entries) if entries is not None else len(videos)
         for video in videos:
             formats = video.get("formats") or []
             audios = [x for x in formats if x.get("vcodec") == "none" and x.get("acodec") not in (None, "none")]
@@ -530,6 +530,16 @@ class DownloaderApp:
                 self.downloaded_paths.add(str(filename))
             self.events.put(("progress", 100, "اكتمل النقل، جارٍ دمج الصوت والفيديو..."))
 
+    @staticmethod
+    def _video_format_selector(max_height):
+        height_filter = f"[height<={max_height}]" if max_height else ""
+        mp4_filter = f"[ext=mp4]{height_filter}" if height_filter else "[ext=mp4]"
+        # Always pair video-only formats with audio; never prefer a silent MP4 by itself.
+        return (
+            f"bestvideo{mp4_filter}+bestaudio[ext=m4a]/"
+            f"bestvideo{height_filter}+bestaudio/best{height_filter}"
+        )
+
     def _start_download(self):
         if self.busy:
             return
@@ -550,10 +560,7 @@ class DownloaderApp:
             postprocessors = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}]
         else:
             max_height = {"1080p": 1080, "720p": 720, "480p": 480, "360p": 360}.get(quality)
-            height = f"[height<={max_height}]" if max_height else ""
-            mp4_filter = f"[ext=mp4]{height}" if height else "[ext=mp4]"
-            # Select video+audio explicitly first; don't accidentally pick a silent video-only MP4.
-            fmt = f"bestvideo{mp4_filter}+bestaudio[ext=m4a]/bestvideo{height}+bestaudio/best{height}"
+            fmt = self._video_format_selector(max_height)
             postprocessors = []
 
         bundled_ffmpeg_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "ffmpeg"
