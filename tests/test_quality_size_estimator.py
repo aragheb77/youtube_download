@@ -55,6 +55,29 @@ class QualitySizeEstimateTests(unittest.TestCase):
         self.assertIsNone(sizes["720p"])
 
 
+    def test_bitrate_fallback_estimates_single_video_and_mp3(self):
+        info = {
+            "duration": 60,
+            "formats": [
+                {"height": 720, "vcodec": "avc1", "acodec": "mp4a", "tbr": 1200},
+                {"vcodec": "none", "acodec": "m4a", "abr": 128},
+            ],
+        }
+        sizes = self.app._estimate_quality_sizes(info)
+        self.assertEqual(sizes["720p"], 9_000_000)
+        self.assertEqual(sizes["الصوت فقط (MP3)"], 1_440_000)
+
+    def test_playlist_estimates_total_all_videos_from_bitrate(self):
+        info = {
+            "entries": [
+                {"duration": 60, "formats": [{"height": 720, "vcodec": "avc1", "acodec": "mp4a", "tbr": 1000}]},
+                {"duration": 120, "formats": [{"height": 720, "vcodec": "avc1", "acodec": "mp4a", "tbr": 1500}]},
+            ]
+        }
+        sizes = self.app._estimate_quality_sizes(info)
+        self.assertEqual(sizes["720p"], 30_000_000)
+        self.assertEqual(sizes["الصوت فقط (MP3)"], 4_320_000)
+
     def test_video_format_selector_always_requests_audio(self):
         selector = self.app._video_format_selector(720)
         self.assertIn("bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]", selector)
