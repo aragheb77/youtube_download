@@ -48,6 +48,21 @@ jobs:
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile("src-tauri/windows/install-tools.ps1", [ref]$tokens, [ref]$errors) | Out-Null
           if ($errors.Count -gt 0) { $errors | Format-List; throw "Installer tool setup script contains PowerShell syntax errors." }
+      - name: Provision and smoke-test the real Windows download tools
+        shell: pwsh
+        run: |
+          $toolDir = Join-Path $env:RUNNER_TEMP "clipnest-tool-smoke"
+          $env:CLIPNEST_TOOLS_DIR = $toolDir
+          $env:CLIPNEST_NONINTERACTIVE = "1"
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File "src-tauri/windows/install-tools.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "Download tool provisioning smoke test failed." }
+          foreach ($entry in @(@("yt-dlp.exe","--version"),@("deno.exe","--version"),@("ffmpeg.exe","-version"),@("ffprobe.exe","-version"))) {
+            $exe = Join-Path $toolDir $entry[0]
+            if (-not (Test-Path $exe -PathType Leaf)) { throw "Missing provisioned tool: $($entry[0])" }
+            $output = & $exe $entry[1] 2>&1
+            if ($LASTEXITCODE -ne 0 -or -not ($output -join "")) { throw "Provisioned tool failed runtime smoke test: $($entry[0])" }
+            Write-Host "$($entry[0]) runtime check passed."
+          }
       - name: Build Windows app and installer
         run: npx tauri build --bundles nsis
       - name: Sign Windows binaries when a trusted certificate is configured
