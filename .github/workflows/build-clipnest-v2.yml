@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - tauri-v2-rewrite
+      - clipnest-v2-clean
   pull_request:
     branches:
       - main
