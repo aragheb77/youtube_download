@@ -56,6 +56,11 @@ function Install-ToolSet {
     if (-not (Test-Path $source)) { throw "FFmpeg archive did not contain $name." }
     Copy-Item $source (Join-Path $stage $name) -Force
   }
+  # Gyan's essentials build ships runtime DLLs beside the executables.
+  # Copy them too so FFmpeg runs after installation without a global PATH.
+  Get-ChildItem -Path $ffmpegSource.Directory.FullName -Filter "*.dll" -File | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $stage $_.Name) -Force
+  }
   foreach ($entry in @(@("yt-dlp.exe","--version"),@("deno.exe","--version"),@("ffmpeg.exe","-version"),@("ffprobe.exe","-version"))) {
     $exe = Join-Path $stage $entry[0]
     $output = & $exe $entry[1] 2>&1
