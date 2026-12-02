@@ -1,0 +1,25 @@
+[package]
+name = "clipnest"
+version = "2.0.0"
+description = "A lightweight bilingual Windows video downloader"
+authors = ["Ragheb"]
+edition = "2021"
+
+[lib]
+name = "clipnest_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "time", "io-util", "fs", "sync", "macros", "rt-multi-thread"] }
+rfd = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+sha2 = "0.10"
+futures-util = "0.3"
+sevenz-rust = "0.6.1"
+tauri-plugin-clipboard-manager = "2"
