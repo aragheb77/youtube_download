@@ -53,7 +53,9 @@ class DownloaderApp:
         self._changing_controls = False
         self._download_url = ""
         self._busy_url_change_approved = False
+        self._busy_url_change_denied = False
         self._busy_folder_change_approved = False
+        self._busy_folder_change_denied = False
         self._last_url = ""
         self._last_folder = str(Path.home() / "Downloads")
         self._last_quality = "أفضل جودة"
@@ -110,6 +112,7 @@ class DownloaderApp:
         self.url_entry.bind("<Control-v>", self._paste_key)
         self.url_entry.bind("<Control-V>", self._paste_key)
         self.url_entry.bind("<Shift-Insert>", self._paste_key)
+        self.url_entry.bind("<FocusOut>", self._url_focus_out, add="+")
         self.url_var.trace_add("write", self._url_changed)
         tk.Label(url_card, text="الصق الرابط أو اكتبه — ستظهر معاينة الفيديو تلقائيًا", font=("Segoe UI", 9), fg=MUTED, bg=CARD).pack(anchor="w", pady=(8, 0))
 
@@ -171,6 +174,7 @@ class DownloaderApp:
                                      fg=INK, relief="flat", highlightthickness=1, highlightbackground=BORDER)
         self.folder_entry.pack(side="left", fill="x", expand=True, ipady=8, padx=(0, 8))
         self.folder_entry.bind("<KeyPress>", self._folder_keypress)
+        self.folder_entry.bind("<FocusOut>", self._folder_focus_out, add="+")
         tk.Button(folder_row, text="استعراض", command=self._choose_folder, font=("Segoe UI", 9, "bold"),
                   bg="#F1F4F9", fg=INK, activebackground="#E6EBF4", relief="flat", cursor="hand2", padx=12, pady=7).pack(side="left")
 
@@ -242,8 +246,14 @@ class DownloaderApp:
     def _url_changed(self, *_):
         if self._changing_controls: return
         value = self.url_var.get().strip()
+        if self.busy and value != self._download_url and self._busy_url_change_denied:
+            self._changing_controls = True
+            self.url_var.set(self._download_url)
+            self._changing_controls = False
+            return
         if self.busy and value != self._download_url and not self._busy_url_change_approved:
             if not self._ask_stop_for_change("تغيير الرابط"):
+                self._busy_url_change_denied = True
                 self._changing_controls = True
                 self.url_var.set(self._download_url)
                 self._changing_controls = False
@@ -437,9 +447,18 @@ class DownloaderApp:
                 return
             self._last_numbering=self.numbering_var.get()
 
+    def _url_focus_out(self, _event=None):
+        self._busy_url_change_denied = False
+
+    def _folder_focus_out(self, _event=None):
+        self._busy_folder_change_denied = False
+
     def _folder_keypress(self, _event=None):
         if not self.busy or self._busy_folder_change_approved: return None
-        if not self._ask_stop_for_change("تغيير مجلد الحفظ"): return "break"
+        if self._busy_folder_change_denied: return "break"
+        if not self._ask_stop_for_change("تغيير مجلد الحفظ"):
+            self._busy_folder_change_denied = True
+            return "break"
         self._busy_folder_change_approved = True
         self.cancel_event.set()
         self.status_var.set("جارٍ إيقاف التنزيل لتغيير مجلد الحفظ...")
@@ -572,7 +591,9 @@ class DownloaderApp:
         self.cancel_event.clear()
         self._download_url = url
         self._busy_url_change_approved = False
+        self._busy_url_change_denied = False
         self._busy_folder_change_approved = False
+        self._busy_folder_change_denied = False
         self._last_url = url
         self._last_folder = self.folder_var.get()
         self._last_quality = quality
@@ -633,7 +654,9 @@ class DownloaderApp:
                     self.busy = False
                     self.cancel_event.clear()
                     self._busy_url_change_approved = False
+                    self._busy_url_change_denied = False
                     self._busy_folder_change_approved = False
+                    self._busy_folder_change_denied = False
                     self.download_btn.configure(state="normal", text="▶   بدء التنزيل")
                     self.cancel_btn.configure(state="disabled")
                     self.status_var.set(event[2])
