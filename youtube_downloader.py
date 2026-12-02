@@ -619,6 +619,8 @@ class DownloaderApp:
                 elif kind == "done":
                     self.busy = False
                     self.cancel_event.clear()
+                    self._busy_url_change_approved = False
+                    self._busy_folder_change_approved = False
                     self.download_btn.configure(state="normal", text="▶   بدء التنزيل")
                     self.cancel_btn.configure(state="disabled")
                     self.status_var.set(event[2])
