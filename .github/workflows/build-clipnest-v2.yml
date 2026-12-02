@@ -1,4 +1,4 @@
-name: Build ClipNest v2 (Tauri)
+name: Build ClipNest v2 — Tauri Windows
 on:
   workflow_dispatch:
   push:
