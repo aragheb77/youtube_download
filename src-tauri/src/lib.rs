@@ -390,10 +390,26 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     let stdout = child.stdout.take().ok_or("Missing process stdout")?;
     let stderr = child.stderr.take().ok_or("Missing process stderr")?;
     let app_out = app.clone();
-    let app_err = app.clone();
+    // Read raw bytes and decode lossily. yt-dlp can emit Windows code-page or
+    // non-UTF8 output; strict UTF-8 line decoding can terminate this reader,
+    // close the pipe early, and make Python fail while flushing stdout (errno 22).
     let out_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await { emit_output(&app_out, &line); }
+        let mut reader = BufReader::new(stdout);
+        let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\\n', &mut buffer).await {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buffer);
+                    emit_output(&app_out, line.trim_end_matches(['\\r', '\\n']));
+                }
+                Err(error) => {
+                    let _ = app_out.emit("download-log", format!("stdout reader error: {error}"));
+                    break;
+                }
+            }
+        }
     });
     let err_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
