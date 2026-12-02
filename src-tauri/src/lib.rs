@@ -75,7 +75,7 @@ fn expected_hash(checksums: &str, filename: &str) -> Result<String, String> {
 }
 async fn atomic_replace_file(staged: &PathBuf, destination: &PathBuf) -> Result<(), String> {
     let name = destination.file_name().and_then(|n| n.to_str()).ok_or("Invalid destination filename")?;
-    let backup = destination.with_file_name(format!("{name}.{}.backup", std::process::id()));
+    let backup = destination.with_file_name(format!("{name}.backup"));
     let had_previous = tokio::fs::metadata(destination).await.is_ok();
     if !had_previous && tokio::fs::metadata(&backup).await.is_ok() {
         // Recover a previous version if the app was interrupted between the
