@@ -348,7 +348,7 @@ mod tests {
     }
     #[test]
     fn official_checksum_manifest_parser_finds_exact_tool() {
-        let sums = "abcdef0123456789  yt-dlp.exe\\n1111111111111111  another.exe";
+        let sums = "abcdef0123456789  yt-dlp.exe\n1111111111111111  another.exe";
         assert_eq!(expected_hash(sums, "yt-dlp.exe").unwrap(), "abcdef0123456789");
         assert!(expected_hash(sums, "ffmpeg.exe").is_err());
     }
