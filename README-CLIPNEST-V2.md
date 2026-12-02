@@ -25,7 +25,7 @@ The frontend cannot execute arbitrary shell commands. It can invoke only the nar
 
 Requirements: Node.js 20+, Rust stable/MSVC toolchain, Visual Studio C++ Build Tools, and NSIS.
 
-The GitHub Actions workflow prepares the tool binaries, generates the app icon, runs TypeScript/Rust tests, and creates a Windows NSIS installer:
+The GitHub Actions workflow prepares the tool binaries, generates the app icon, runs TypeScript/Rust checks, and creates a Windows NSIS installer. It reports the main app and installer sizes:
 
 ```powershell
 npm install
