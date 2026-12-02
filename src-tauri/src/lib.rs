@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 use std::{path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::{io::{AsyncBufReadExt, BufReader}, process::Command, time::timeout};
+use tokio::{fs::File, io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, time::timeout};
 
 #[derive(Default)]
 pub struct DownloadState { pid: Mutex<Option<u32>>, cancelled: AtomicBool }
@@ -22,13 +24,106 @@ pub struct DownloadRequest {
     playlist_folder: bool, numbering: bool,
 }
 
+fn tools_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("tools"))
+}
 fn tool_path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
+    let installed = tools_dir(app)?.join(name);
+    if installed.is_file() { return Ok(installed); }
     let base = app.path().resource_dir().map_err(|e| e.to_string())?;
     let cwd = std::env::current_dir().unwrap_or_default();
     for p in [base.join(name), base.join("resources").join(name), base.join("tools").join(name), cwd.join("tools").join(name), cwd.join("src-tauri").join("tools").join(name)] {
-        if p.exists() { return Ok(p); }
+        if p.is_file() { return Ok(p); }
     }
-    Err(format!("Missing bundled tool: {name}"))
+    Err("Required download tools are not installed. Use the Install tools action first.".into())
+}
+async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    client.get(url).send().await.map_err(|e| format!("Request failed: {e}"))?
+        .error_for_status().map_err(|e| format!("Download server returned an error: {e}"))?
+        .text().await.map_err(|e| e.to_string())
+}
+fn expected_hash(checksums: &str, filename: &str) -> Result<String, String> {
+    checksums.lines().find(|line| line.trim_end().ends_with(filename))
+        .and_then(|line| line.split_whitespace().next())
+        .map(|hash| hash.to_ascii_lowercase())
+        .ok_or_else(|| format!("No SHA-256 checksum found for {filename}"))
+}
+async fn download_verified(app: &AppHandle, client: &reqwest::Client, url: &str, path: &PathBuf, expected: &str, stage: &str) -> Result<(), String> {
+    let response = client.get(url).send().await.map_err(|e| format!("Download failed: {e}"))?
+        .error_for_status().map_err(|e| format!("Download server returned an error: {e}"))?;
+    let total = response.content_length().unwrap_or(0);
+    let mut stream = response.bytes_stream();
+    let mut file = File::create(path).await.map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut downloaded = 0_u64;
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("Download interrupted: {e}"))?;
+        file.write_all(&bytes).await.map_err(|e| e.to_string())?;
+        hasher.update(&bytes);
+        downloaded += bytes.len() as u64;
+        let percent = if total > 0 { downloaded as f64 * 100.0 / total as f64 } else { 0.0 };
+        let _ = app.emit("tools-progress", json!({"stage":stage,"percent":percent,"downloaded":downloaded,"total":total}));
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != expected {
+        let _ = tokio::fs::remove_file(path).await;
+        return Err(format!("SHA-256 verification failed for {stage}. The downloaded file was rejected."));
+    }
+    Ok(())
+}
+fn find_file_recursive(root: &PathBuf, filename: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(filename)) {
+            return Some(path);
+        }
+        if path.is_dir() {
+            if let Some(found) = find_file_recursive(&path, filename) { return Some(found); }
+        }
+    }
+    None
+}
+#[tauri::command]
+pub fn tools_status(app: AppHandle) -> Result<bool, String> {
+    let dir = tools_dir(&app)?;
+    Ok(["yt-dlp.exe","ffmpeg.exe","ffprobe.exe"].iter().all(|name| dir.join(name).is_file()))
+}
+#[tauri::command]
+pub async fn install_tools(app: AppHandle) -> Result<(), String> {
+    let dir = tools_dir(&app)?;
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().user_agent("ClipNest/2.0").build().map_err(|e| e.to_string())?;
+    let release: Value = client.get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
+        .send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?
+        .json().await.map_err(|e| format!("Could not read yt-dlp release metadata: {e}"))?;
+    let tag = release.get("tag_name").and_then(Value::as_str).ok_or("yt-dlp release tag missing")?;
+    let base = format!("https://github.com/yt-dlp/yt-dlp/releases/download/{tag}");
+    let sums = fetch_text(&client, &format!("{base}/SHA2-256SUMS")).await?;
+    let yt_hash = expected_hash(&sums, "yt-dlp.exe")?;
+    download_verified(&app, &client, &format!("{base}/yt-dlp.exe"), &dir.join("yt-dlp.exe"), &yt_hash, "yt-dlp").await?;
+
+    let ff_url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z";
+    let ff_sums = fetch_text(&client, "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z.sha256").await?;
+    let ff_hash = ff_sums.split_whitespace().next().ok_or("FFmpeg checksum is missing")?.to_ascii_lowercase();
+    let archive = dir.join("ffmpeg-essentials.7z");
+    download_verified(&app, &client, ff_url, &archive, &ff_hash, "FFmpeg archive").await?;
+    let extract_dir = dir.join("ffmpeg-extract");
+    let _ = tokio::fs::remove_dir_all(&extract_dir).await;
+    let archive_for_worker = archive.clone();
+    let extract_for_worker = extract_dir.clone();
+    tokio::task::spawn_blocking(move || sevenz_rust::decompress_file(&archive_for_worker, &extract_for_worker).map_err(|e| e.to_string()))
+        .await.map_err(|e| format!("FFmpeg extraction task failed: {e}"))??;
+    for name in ["ffmpeg.exe", "ffprobe.exe"] {
+        let source = find_file_recursive(&extract_dir, name).ok_or_else(|| format!("Verified FFmpeg archive did not contain {name}"))?;
+        tokio::fs::copy(source, dir.join(name)).await.map_err(|e| e.to_string())?;
+    }
+    let _ = tokio::fs::remove_file(archive).await;
+    let _ = tokio::fs::remove_dir_all(extract_dir).await;
+    let _ = app.emit("tools-installed", true);
+    Ok(())
 }
 fn validate_url(url: &str) -> Result<(), String> {
     let u = url.trim().to_lowercase();
@@ -225,7 +320,7 @@ pub fn reveal_path(path: String) -> Result<(), String> {
 }
 pub fn run() {
     tauri::Builder::default().manage(DownloadState::default())
-        .invoke_handler(tauri::generate_handler![preview, download, cancel_download, default_folder, choose_folder, reveal_path])
+        .invoke_handler(tauri::generate_handler![preview, download, cancel_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
         .run(tauri::generate_context!()).expect("error while running ClipNest");
 }
 
