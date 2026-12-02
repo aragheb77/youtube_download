@@ -85,3 +85,12 @@
 .tools-maintenance { display: flex; justify-content: flex-end; margin: -8px 0 12px; }
 .install-tools-btn.secondary { background: var(--surface); color: var(--text-secondary); border: 1px solid var(--border); }
 @media (max-width: 620px) { .partial-range { grid-template-columns: 1fr; } }
+
+/* Reliable, high-contrast partial range controls */
+.partial-range label { color: var(--muted); font-weight: 650; }
+.partial-range input { display:block; min-height:44px; width:100%; color:var(--text); background:#0e1828; border:1px solid #52627d; border-radius:10px; padding:11px 13px; font:600 14px/1.4 "Segoe UI",Arial,sans-serif; letter-spacing:.4px; direction:ltr; text-align:left; outline:none; user-select:text; -webkit-user-select:text; caret-color:#9c85ff; }
+.partial-range input:focus { border-color:#9279ff; box-shadow:0 0 0 3px rgba(124,92,255,.2); }
+.partial-range input:disabled { opacity:.6; cursor:not-allowed; }
+[data-theme="light"] .partial-range input { background:#fff; color:#172338; border-color:#cbd5e1; }
+[data-theme="light"] .partial-range label { color:#475569; }
+.partial-range small { color:var(--muted); }
