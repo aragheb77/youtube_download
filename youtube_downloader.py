@@ -69,6 +69,7 @@ class DownloaderApp:
         self._last_numbering = False
         self.preview_info = None
         self.quality_sizes = {}
+        self.playlist_var = tk.BooleanVar(value=False)
         self.quality_display_map = {}
         self.current_playlist_info = None
         self.playlist_folder_var = None
@@ -261,6 +262,19 @@ class DownloaderApp:
                  font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(anchor="center", pady=(0, 12))
         self._mode_changed()
 
+    def _mode_changed(self, _event=None):
+        try:
+            is_playlist = self.mode_tabs.index(self.mode_tabs.select()) == 1
+        except tk.TclError:
+            is_playlist = False
+        self.playlist_var.set(is_playlist)
+        if is_playlist:
+            self.playlist_options.pack(fill="x", pady=(13, 0))
+        else:
+            self.playlist_options.pack_forget()
+        if self.preview_info is not None:
+            self._refresh_size_labels()
+
     def _card(self, parent):
         card = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
         card.pack(fill="x", pady=(0, 12))
@@ -342,24 +356,27 @@ class DownloaderApp:
         try:
             is_playlist_url = playlist_enabled and bool(re.search(r"[?&]list=", url))
             options = {"quiet": True, "no_warnings": True, "skip_download": True,
-                       "noplaylist": not playlist_enabled,
-                       "extract_flat": "in_playlist" if is_playlist_url else False}
+                       "noplaylist": not playlist_enabled, "extract_flat": False,
+                       "ignoreerrors": True}
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(url, download=False)
+            if not isinstance(info, dict):
+                raise ValueError("تعذر قراءة معلومات الرابط.")
+            entries = info.get("entries")
+            first_video = next((item for item in entries or [] if isinstance(item, dict)), None)
+            preview = first_video if is_playlist_url and first_video else info
             sizes = self._estimate_quality_sizes(info)
-            title = info.get("title") or "عنوان غير متاح"
-            channel = info.get("channel") or info.get("uploader") or "القناة غير متاحة"
-            duration = info.get("duration")
-            duration_text = self._format_duration(duration)
+            title = preview.get("title") or info.get("title") or "عنوان غير متاح"
+            channel = preview.get("channel") or preview.get("uploader") or info.get("uploader") or "القناة غير متاحة"
+            duration_text = self._format_duration(preview.get("duration"))
             thumb = None
-            thumb_url = info.get("thumbnail")
+            thumb_url = preview.get("thumbnail")
             if thumb_url:
                 try:
                     request = urllib.request.Request(thumb_url, headers={"User-Agent": "Mozilla/5.0"})
                     with urllib.request.urlopen(request, timeout=12) as response:
                         thumb = response.read(2_000_000)
                 except Exception:
-                    # Thumbnail failure should not invalidate a valid video/playlist preview.
                     thumb = None
             self.events.put(("preview", token, url, title, channel, duration_text, thumb, None, sizes, info))
         except Exception as exc:
@@ -379,31 +396,66 @@ class DownloaderApp:
         if token != self.preview_token or url != self.url_var.get().strip():
             return
         if error:
+            self.preview_info = None
+            self.current_playlist_info = None
             self.quality_sizes = {}
+            self._clear_playlist_rows()
             self._refresh_size_labels()
-            self.preview_title.configure(text="تعذر جلب معاينة الفيديو")
+            self.preview_title.configure(text="تعذر جلب معاينة الرابط")
             self.preview_channel.configure(text="قد يكون الرابط خاصًا أو غير مدعوم")
             self.preview_duration.configure(text="المدة: —")
             self.preview_status.configure(text="راجع الرابط وحاول مرة أخرى", fg="#C24141")
             self._log(f"تعذر عرض المعاينة: {error}")
             return
         self.preview_info = info
+        self.current_playlist_info = info if isinstance(info, dict) and info.get("entries") else None
         self.quality_sizes = sizes
         self._refresh_size_labels()
         self.preview_title.configure(text=title)
         self.preview_channel.configure(text=channel)
         self.preview_duration.configure(text=f"المدة: {duration}")
-        self.preview_status.configure(text="تم التحقق من الرابط ✓", fg=GREEN)
+        entries = info.get("entries") if isinstance(info, dict) else None
+        if entries:
+            valid_entries = [entry for entry in entries if isinstance(entry, dict)]
+            self.preview_status.configure(text=f"Playlist جاهزة • {len(entries)} فيديو • المعاينة لأول فيديو", fg=GREEN)
+            self._populate_playlist_rows(valid_entries[1:])
+        else:
+            self.preview_status.configure(text="تم التحقق من الرابط ✓", fg=GREEN)
+            self._clear_playlist_rows()
+            self.playlist_total_var.set("إجمالي القائمة: —")
         if thumb:
             try:
                 image = Image.open(io.BytesIO(thumb)).convert("RGB")
-                image.thumbnail((190, 112), Image.Resampling.LANCZOS)
+                image.thumbnail((220, 130), Image.Resampling.LANCZOS)
                 self.preview_photo = ImageTk.PhotoImage(image)
-                self.thumb_label.configure(image=self.preview_photo, text="", width=190, height=112)
+                self.thumb_label.configure(image=self.preview_photo, text="", width=220, height=130)
             except Exception:
                 self.thumb_label.configure(image="", text="▶")
         else:
             self.thumb_label.configure(image="", text="▶")
+
+    def _clear_playlist_rows(self):
+        if hasattr(self, "playlist_tree"):
+            for item in self.playlist_tree.get_children():
+                self.playlist_tree.delete(item)
+
+    def _populate_playlist_rows(self, entries):
+        self._clear_playlist_rows()
+        for index, video in enumerate(entries, start=2):
+            sizes = self._estimate_quality_sizes(video)
+            values = (
+                f"{index-1:02d}. {video.get('title') or 'عنوان غير متاح'}",
+                self._format_duration(video.get("duration")),
+                self._format_size(sizes.get("أفضل جودة")),
+                self._format_size(sizes.get("1080p")),
+                self._format_size(sizes.get("720p")),
+                self._format_size(sizes.get("480p")),
+                self._format_size(sizes.get("360p")),
+            )
+            self.playlist_tree.insert("", "end", values=values)
+        total = " | ".join(f"{q}: {self._format_size(self.quality_sizes.get(q))}"
+                          for q in ("أفضل جودة", "1080p", "720p", "480p", "360p"))
+        self.playlist_total_var.set(f"إجمالي كل فيديوهات القائمة (تقريبي): {total}")
 
     @staticmethod
     def _format_size(value):
@@ -419,72 +471,76 @@ class DownloaderApp:
     def _estimate_quality_sizes(self, info):
         caps = {"أفضل جودة": None, "1080p": 1080, "720p": 720, "480p": 480, "360p": 360}
         entries = info.get("entries") if isinstance(info, dict) else None
-        videos = [entry for entry in entries if isinstance(entry, dict)] if entries else [info]
+        videos = [entry for entry in entries if isinstance(entry, dict)] if entries is not None else [info]
+        expected_count = len(entries) if entries is not None else len(videos)
         totals = {key: 0 for key in caps}
         known = {key: 0 for key in caps}
-        count = len(entries) if entries is not None else len(videos)
+        audio_total = 0
+        audio_known = 0
         for video in videos:
             formats = video.get("formats") or []
-            audios = [x for x in formats if x.get("vcodec") == "none" and x.get("acodec") not in (None, "none")]
-            audios.sort(key=lambda x: x.get("abr") or 0, reverse=True)
-            audio = audios[0] if audios else None
-            audio_size = ((audio.get("filesize") or audio.get("filesize_approx")) if audio else 0) or 0
+            audio_formats = [x for x in formats if x.get("acodec") not in (None, "none")]
+            audio_formats.sort(key=lambda x: (x.get("abr") or 0, x.get("filesize") or x.get("filesize_approx") or 0), reverse=True)
+            audio_size = next(((x.get("filesize") or x.get("filesize_approx")) for x in audio_formats
+                               if x.get("filesize") or x.get("filesize_approx")), None)
+            if audio_size:
+                audio_total += audio_size
+                audio_known += 1
             for label, cap in caps.items():
                 candidates = [x for x in formats if x.get("vcodec") not in (None, "none") and
-                    (cap is None or (x.get("height") is not None and x.get("height") <= cap))]
+                              (cap is None or (x.get("height") is not None and x.get("height") <= cap))]
                 if not candidates: continue
                 candidates.sort(key=lambda x: (x.get("height") or 0, x.get("acodec") not in (None, "none"), x.get("tbr") or 0), reverse=True)
                 chosen = candidates[0]
-                vsize = chosen.get("filesize") or chosen.get("filesize_approx")
-                if not vsize: continue
-                if chosen.get("acodec") not in (None, "none"): estimate = vsize
-                elif audio_size: estimate = vsize + audio_size
+                video_size = chosen.get("filesize") or chosen.get("filesize_approx")
+                if not video_size: continue
+                if chosen.get("acodec") not in (None, "none"): estimate = video_size
+                elif audio_size: estimate = video_size + audio_size
                 else: continue
                 totals[label] += estimate
                 known[label] += 1
-        return {label: totals[label] if count and known[label] == count else None for label in caps}
+        result = {label: totals[label] if expected_count and known[label] == expected_count else None for label in caps}
+        result["الصوت فقط (MP3)"] = audio_total if expected_count and audio_known == expected_count else None
+        return result
 
     def _refresh_size_labels(self):
-        selected=self.quality_var.get()
-        if selected=="الصوت فقط (MP3)":
-            size="الحجم غير متاح للتقدير قبل اختيار مسار الصوت"
-        else:
-            size=self._format_size(self.quality_sizes.get(selected))
-        is_playlist_preview = bool(isinstance(self.preview_info, dict) and self.preview_info.get("entries"))
-        if is_playlist_preview and all(value is None for value in self.quality_sizes.values()):
-            size = "غير متاح للـ Playlist قبل تحليل كل فيديو"
-        self.quality_size_label.configure(text=f"الحجم المتوقع: {size} (تقريبي)")
-        order=["أفضل جودة","1080p","720p","480p","360p"]
-        lines=[f"{q}: {self._format_size(self.quality_sizes.get(q))}" for q in order]
-        self.size_summary.configure(text="الأحجام التقريبية:  "+"  |  ".join(lines))
+        if not hasattr(self, "quality"):
+            return
+        qualities = ["أفضل جودة", "1080p", "720p", "480p", "360p", "الصوت فقط (MP3)"]
+        self.quality_display_map = {}
+        display_values = []
+        for quality in qualities:
+            size = self._format_size(self.quality_sizes.get(quality))
+            label = f"{quality}  |  {size}"
+            self.quality_display_map[label] = quality
+            display_values.append(label)
+        current_quality = self.quality_display_map.get(self.quality_var.get(), self.quality_var.get())
+        selected_label = next((label for label, key in self.quality_display_map.items() if key == current_quality), display_values[0])
+        self.quality.configure(values=display_values)
+        if self.quality_var.get() != selected_label:
+            self.quality_var.set(selected_label)
+        chosen_size = self._format_size(self.quality_sizes.get(current_quality))
+        self.quality_size_label.configure(text=f"الحجم المتوقع للجودة المختارة: {chosen_size} (تقريبي)")
+        self.size_summary.configure(text="حجم كل جودة ظاهر بجانب اسمها. في الـ Playlist الحجم الإجمالي محسوب لكل الفيديوهات؛ الشرطة تعني أن المصدر لم يوفّر حجمًا موثوقًا.")
 
     def _quality_changed(self, _event=None):
-        if self.busy and self.quality_var.get()!=self._last_quality:
+        quality = self.quality_display_map.get(self.quality_var.get(), self.quality_var.get())
+        if self.busy and quality != self._last_quality:
             if not self._ask_stop_for_change("تغيير الجودة"):
-                self._changing_controls=True
-                self.quality_var.set(self._last_quality)
-                self._changing_controls=False
+                self._changing_controls = True
+                old_label = next((label for label, key in self.quality_display_map.items() if key == self._last_quality), "")
+                self.quality_var.set(old_label)
+                self._changing_controls = False
                 return
-            self._last_quality=self.quality_var.get()
+            self._last_quality = quality
         self._refresh_size_labels()
 
     def _playlist_changed(self):
-        if self.busy and self.playlist_var.get()!=self._last_playlist:
-            if not self._ask_stop_for_change("تغيير إعداد Playlist"):
-                self._changing_controls=True
-                self.playlist_var.set(self._last_playlist)
-                self._changing_controls=False
-                return
-            self._last_playlist=self.playlist_var.get()
+        self._mode_changed()
 
     def _numbering_changed(self):
-        if self.busy and self.numbering_var.get()!=self._last_numbering:
-            if not self._ask_stop_for_change("تغيير ترقيم الملفات"):
-                self._changing_controls=True
-                self.numbering_var.set(self._last_numbering)
-                self._changing_controls=False
-                return
-            self._last_numbering=self.numbering_var.get()
+        if not self.playlist_var.get():
+            self.numbering_var.set(False)
 
     def _url_focus_out(self, _event=None):
         self._busy_url_change_denied = False
