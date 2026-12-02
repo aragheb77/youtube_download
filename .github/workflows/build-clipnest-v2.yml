@@ -22,7 +22,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: npm
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -32,22 +31,6 @@ jobs:
         run: choco install nsis -y --no-progress
       - name: Install frontend dependencies
         run: npm install
-      - name: Prepare bundled downloader tools
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path tools | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "tools/yt-dlp.exe"
-          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-essentials.zip"
-          $extract = Join-Path $env:RUNNER_TEMP "ffmpeg-essentials"
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $archive
-          Expand-Archive -Path $archive -DestinationPath $extract -Force
-          $ffmpeg = Get-ChildItem -Path $extract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
-          $ffprobe = Get-ChildItem -Path $extract -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
-          if (-not $ffmpeg -or -not $ffprobe) { throw "FFmpeg/FFprobe binaries missing." }
-          Copy-Item $ffmpeg.FullName "tools/ffmpeg.exe" -Force
-          Copy-Item $ffprobe.FullName "tools/ffprobe.exe" -Force
-          Get-FileHash tools/yt-dlp.exe,tools/ffmpeg.exe,tools/ffprobe.exe -Algorithm SHA256 | Format-Table
       - name: Generate Windows app icons
         run: npx tauri icon assets/clipnest.svg
       - name: Build frontend
