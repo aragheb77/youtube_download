@@ -51,9 +51,10 @@ export default function App() {
   async function paste(){try{const value=await readText();if(value)setUrl(value.trim());}catch{setPreviewError("Clipboard access was blocked. Paste with Ctrl+V.");}}
   async function pickFolder(){try{const value=await invoke<string|null>("choose_folder");if(value)setFolder(value);}catch(e){setPreviewError(String(e));}}
   async function installTools(){
-    setToolsBusy(true); setToolsProgress(0); setToolsError("");
+    const toolsWereReady=toolsReady===true;
+    setToolsBusy(true); setToolsReady(false); setToolsProgress(0); setToolsError("");
     try { await invoke("install_tools"); setToolsReady(true); }
-    catch(e) { setToolsError(String(e)); }
+    catch(e) { setToolsError(String(e)); setToolsReady(toolsWereReady); }
     finally { setToolsBusy(false); }
   }
   async function startDownload(){
@@ -100,7 +101,7 @@ export default function App() {
           <div className="safe-note"><ShieldCheck size={15}/>{text.legal}</div>
         </div></div>
       </section>
-      <section className="download-panel"><div className="download-actions"><button className="download-btn" onClick={startDownload} disabled={busy||previewBusy||toolsReady!==true||!quality}><Download size={18}/>{busy?text.busy:text.start}</button>{busy&&<button className="cancel-btn" onClick={cancel}><X size={16}/>{text.cancel}</button>}<div className="ready-note"><Sparkles size={15}/>{text.ready}</div></div>
+      <section className="download-panel"><div className="download-actions"><button className="download-btn" onClick={startDownload} disabled={busy||previewBusy||toolsBusy||toolsReady!==true||!quality}><Download size={18}/>{busy?text.busy:text.start}</button>{busy&&<button className="cancel-btn" onClick={cancel}><X size={16}/>{text.cancel}</button>}<div className="ready-note"><Sparkles size={15}/>{text.ready}</div></div>
         {(busy||progress>0)&&<div className="progress-area"><div className="progress-top"><span>{busy?text.busy:text.done}</span><strong>{Math.round(progress)}%</strong></div><div className="progress-track"><div className="progress-fill" style={{width:`${progress}%`}}/></div><div className="progress-details">{speed&&<span><Download size={13}/>{text.speed}: {speed}</span>}{eta&&<span><Clock3 size={13}/>{text.eta}: {eta}</span>}</div></div>}
       </section>
     </main>
