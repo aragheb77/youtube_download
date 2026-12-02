@@ -306,11 +306,17 @@ async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewRes
         }
     }).collect();
     let sizes = estimate_sizes(&video, if want_list { &raw_entries } else { &[] });
+    // Keep partial download conservative: only expose it when yt-dlp provides
+    // an actual direct HTTP(S) media URL and FFmpeg is available. HLS/DASH
+    // are intentionally omitted here until source-specific section tests pass.
     let partial_download_supported = !is_playlist
         && video.get("duration").and_then(Value::as_f64).is_some_and(|d| d > 1.0)
         && video.get("formats").and_then(Value::as_array).is_some_and(|formats| formats.iter().any(|f| {
-            f.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with("http"))
-                && f.get("protocol").and_then(Value::as_str).is_some_and(|p| matches!(p, "https" | "http" | "http_dash_segments" | "m3u8_native" | "m3u8"))
+            let protocol = f.get("protocol").and_then(Value::as_str).unwrap_or("");
+            let url_ok = f.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"));
+            let has_video_or_audio = f.get("vcodec").and_then(Value::as_str).is_some_and(|v| v != "none")
+                || f.get("acodec").and_then(Value::as_str).is_some_and(|a| a != "none");
+            url_ok && has_video_or_audio && matches!(protocol, "http" | "https")
         }))
         && tool_path(&app, "ffmpeg.exe").is_ok();
     Ok(PreviewResult {
