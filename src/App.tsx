@@ -23,7 +23,7 @@ export default function App() {
   const [url,setUrl]=useState(""), [preview,setPreview]=useState<Preview|null>(null), [previewBusy,setPreviewBusy]=useState(false), [previewError,setPreviewError]=useState("");
   const [quality,setQuality]=useState(""), [partialEnabled,setPartialEnabled]=useState(false), [partialStart,setPartialStart]=useState("00:00"), [partialEnd,setPartialEnd]=useState(""), [folder,setFolder]=useState(""), [playlistFolder,setPlaylistFolder]=useState(true), [numbering,setNumbering]=useState(true);
   const [busy,setBusy]=useState(false), [progress,setProgress]=useState(0), [speed,setSpeed]=useState(""), [eta,setEta]=useState("");
-  const [toolsReady,setToolsReady]=useState<boolean|null>(null), [toolsBusy,setToolsBusy]=useState(false), [autoSetupStarted,setAutoSetupStarted]=useState(false), [toolsProgress,setToolsProgress]=useState(0), [toolsStage,setToolsStage]=useState(""), [toolsError,setToolsError]=useState("");
+  const [toolsReady,setToolsReady]=useState<boolean|null>(null), [toolsBusy,setToolsBusy]=useState(false), [toolsProgress,setToolsProgress]=useState(0), [toolsStage,setToolsStage]=useState(""), [toolsError,setToolsError]=useState("");
   const [completed,setCompleted]=useState(false), [completedFolder,setCompletedFolder]=useState("");
   const text=t[lang], rtl=lang==="ar";
   const sizeMap=preview?.sizes||{};
@@ -41,7 +41,6 @@ export default function App() {
     ]).then(fn=>{unlisten=fn;});
     return ()=>{mounted=false;unlisten.forEach(f=>f());};
   },[]);
-  useEffect(()=>{ if(toolsReady!==null&&!autoSetupStarted){setAutoSetupStarted(true);void installTools();} },[toolsReady,autoSetupStarted]);
   useEffect(()=>{ if(!toolsReady){setPreview(null);setPreviewBusy(false);return;} const value=url.trim(); if(!value){setPreview(null);setPreviewError("");setPreviewBusy(false);return;}
     if(!validUrl){setPreview(null);setPreviewError("");setPreviewBusy(false);return;}
     setPreview(null);setPreviewBusy(true);setPreviewError("");
@@ -53,12 +52,16 @@ export default function App() {
   const playlistItems=useMemo(()=>preview?.entries?.slice(1)||[],[preview]);
   async function paste(){try{const value=await readText();if(value)setUrl(value.trim());}catch{setPreviewError("Clipboard access was blocked. Paste with Ctrl+V.");}}
   async function pickFolder(){try{const value=await invoke<string|null>("choose_folder");if(value)setFolder(value);}catch(e){setPreviewError(String(e));}}
-  async function installTools(){
+  async function installTools(force=false){
     const toolsWereReady=toolsReady===true;
     setToolsBusy(true); setToolsReady(false); setToolsProgress(0); setToolsError("");
-    try { await invoke("install_tools"); setToolsReady(true); }
+    try { await invoke("install_tools",{force}); setToolsReady(true); }
     catch(e) { setToolsError(String(e)); setToolsReady(toolsWereReady); }
     finally { setToolsBusy(false); }
+  }
+  async function reinstallTools(){
+    if(toolsReady===true&&!window.confirm(lang==="ar"?"الأدوات الحالية تعمل بالفعل. هل تريد إعادة تنزيل وتثبيت yt-dlp وFFmpeg؟ اختر إلغاء للاحتفاظ بالنسخ الحالية.":"The installed tools are already available. Re-download and reinstall yt-dlp and FFmpeg? Choose Cancel to keep the current versions.")) return;
+    await installTools(true);
   }
   async function startDownload(){
     if(!toolsReady){setToolsError("Install the required tools before downloading.");return;}
@@ -85,7 +88,8 @@ export default function App() {
         <button className={mode==="playlist"?"mode active":"mode"} onClick={()=>setMode("playlist")} disabled={busy}><ListVideo size={17}/>{text.playlist}</button>
         <span className="mode-hint">{mode==="single"?text.singleHint:text.playlistHint}</span>
       </section>
-      {toolsReady===false&&<section className="card tools-setup"><div className="setup-mark"><ShieldCheck size={22}/></div><div className="setup-copy"><h2>{text.setupTitle}</h2><p>{text.setupText}</p>{toolsError&&<div className="inline-error">{toolsError}</div>}{toolsBusy&&<div className="setup-progress"><div className="progress-top"><span>{toolsStage||text.installingTools}</span><strong>{Math.round(toolsProgress)}%</strong></div><div className="progress-track"><div className="progress-fill" style={{width:`${toolsProgress}%`}}/></div></div>}</div><button className="install-tools-btn" onClick={installTools} disabled={toolsBusy}>{toolsBusy?<LoaderCircle size={16} className="spin"/>:<Download size={16}/>}{toolsBusy?text.installingTools:text.installTools}</button></section>}
+      {toolsReady===false&&<section className="card tools-setup"><div className="setup-mark"><ShieldCheck size={22}/></div><div className="setup-copy"><h2>{text.setupTitle}</h2><p>{text.setupText}</p>{toolsError&&<div className="inline-error">{toolsError}</div>}{toolsBusy&&<div className="setup-progress"><div className="progress-top"><span>{toolsStage||text.installingTools}</span><strong>{Math.round(toolsProgress)}%</strong></div><div className="progress-track"><div className="progress-fill" style={{width:`${toolsProgress}%`}}/></div></div>}</div><button className="install-tools-btn" onClick={()=>installTools(false)} disabled={toolsBusy}>{toolsBusy?<LoaderCircle size={16} className="spin"/>:<Download size={16}/>}{toolsBusy?text.installingTools:text.installTools}</button></section>}
+      {toolsReady===true&&<div className="tools-maintenance"><button className="install-tools-btn secondary" onClick={reinstallTools} disabled={toolsBusy}>{toolsBusy?<LoaderCircle size={15} className="spin"/>:<ShieldCheck size={15}/>} {lang==="ar"?"إعادة تثبيت أدوات التنزيل":"Reinstall download tools"}</button></div>}
       <section className="card link-card">
         <div className="section-heading"><div className="section-icon"><Link2 size={17}/></div><div><h2>{text.url}</h2><p>{text.pasteHint}</p></div></div>
         <div className="url-input-row"><input value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://www.youtube.com/watch?v=…" spellCheck={false} disabled={busy}/><button className="paste-btn" onClick={paste} disabled={busy}><Clipboard size={16}/>{text.paste}</button></div>
