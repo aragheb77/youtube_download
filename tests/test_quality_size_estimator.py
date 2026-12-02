@@ -1,4 +1,6 @@
+import ast
 import unittest
+from pathlib import Path
 
 from youtube_downloader import DownloaderApp
 
@@ -51,6 +53,47 @@ class QualitySizeEstimateTests(unittest.TestCase):
         }
         sizes = self.app._estimate_quality_sizes(info)
         self.assertIsNone(sizes["720p"])
+
+
+    def test_video_format_selector_always_requests_audio(self):
+        selector = self.app._video_format_selector(720)
+        self.assertIn("bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]", selector)
+        self.assertIn("bestvideo[height<=720]+bestaudio", selector)
+        self.assertNotIn("best[ext=mp4]", selector)
+
+    def test_missing_playlist_entry_prevents_partial_total(self):
+        info = {
+            "entries": [
+                {"formats": [self.format_item(720, "avc1", "mp4a", 8 * MIB, 1500)]},
+                None,
+            ]
+        }
+        sizes = self.app._estimate_quality_sizes(info)
+        self.assertIsNone(sizes["720p"])
+
+    def test_folder_variable_is_assigned_before_any_ui_read(self):
+        source_path = Path(__file__).resolve().parents[1] / "youtube_downloader.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        build_ui = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_build_ui"
+        )
+        assignment_lines = [
+            node.lineno for node in ast.walk(build_ui)
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Attribute) and target.attr == "folder_var"
+                    and isinstance(target.value, ast.Name) and target.value.id == "self"
+                    for target in node.targets)
+        ]
+        read_lines = [
+            node.lineno for node in ast.walk(build_ui)
+            if isinstance(node, ast.Attribute) and node.attr == "folder_var"
+            and isinstance(node.value, ast.Name) and node.value.id == "self"
+            and isinstance(node.ctx, ast.Load)
+        ]
+        self.assertTrue(assignment_lines)
+        self.assertTrue(read_lines)
+        self.assertLess(min(assignment_lines), min(read_lines))
 
     def test_quality_cap_excludes_higher_resolution(self):
         info = {
