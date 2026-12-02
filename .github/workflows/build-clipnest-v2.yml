@@ -65,6 +65,18 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or -not ($output -join "")) { throw "Provisioned tool failed runtime smoke test: $($entry[0])" }
             Write-Host "$($entry[0]) runtime check passed."
           }
+          $ffmpeg = Join-Path $toolDir "ffmpeg.exe"
+          $ffprobe = Join-Path $toolDir "ffprobe.exe"
+          $smokeAudio = Join-Path $toolDir "clipnest-smoke.wav"
+          & $ffmpeg -hide_banner -loglevel error -f lavfi -i "anullsrc=r=44100:cl=stereo" -t 1 -c:a pcm_s16le -y $smokeAudio
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $smokeAudio)) { throw "FFmpeg could not create a smoke-test media file." }
+          $duration = & $ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 $smokeAudio
+          if ($LASTEXITCODE -ne 0 -or [double]::Parse(($duration | Select-Object -First 1), [Globalization.CultureInfo]::InvariantCulture) -le 0) { throw "FFprobe could not read the smoke-test media file." }
+          $ytDlp = Join-Path $toolDir "yt-dlp.exe"
+          $deno = Join-Path $toolDir "deno.exe"
+          & $ytDlp --js-runtimes "deno:$deno" --remote-components ejs:github --list-extractors | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "yt-dlp rejected the configured Deno/EJS runtime arguments." }
+          Write-Host "FFmpeg encode, FFprobe inspection, and yt-dlp Deno/EJS argument checks passed."
       - name: Build Windows app and installer
         run: npx tauri build --bundles nsis
       - name: Sign Windows binaries when a trusted certificate is configured
