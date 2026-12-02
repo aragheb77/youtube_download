@@ -73,3 +73,15 @@
 [data-theme="light"] .select-chevron{color:#64748b}
 [data-theme="light"] .rtl .select-chevron{color:#64748b}
 @media(max-width:760px){.theme-toggle span{display:none}.theme-toggle{padding:10px 11px}}
+
+
+/* Partial-download controls */
+.partial-card { display: flex; flex-direction: column; gap: 14px; }
+.partial-card .section-heading { margin-bottom: 0; }
+.partial-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-top: 4px; }
+.partial-range label { display: flex; flex-direction: column; gap: 7px; color: var(--text-secondary); font-size: 13px; }
+.partial-range input { width: 100%; min-width: 0; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; }
+.partial-range small { grid-column: 1 / -1; color: var(--text-muted); line-height: 1.5; }
+.tools-maintenance { display: flex; justify-content: flex-end; margin: -8px 0 12px; }
+.install-tools-btn.secondary { background: var(--surface); color: var(--text-secondary); border: 1px solid var(--border); }
+@media (max-width: 620px) { .partial-range { grid-template-columns: 1fr; } }
