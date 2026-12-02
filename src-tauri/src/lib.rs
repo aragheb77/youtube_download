@@ -111,8 +111,29 @@ fn find_file_recursive(root: &PathBuf, filename: &str) -> Option<PathBuf> {
     }
     None
 }
+fn copy_bundled_tools_if_missing(app: &AppHandle) -> Result<(), String> {
+    let dir = tools_dir(app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not prepare tools folder: {e}"))?;
+    let resources = app.path().resource_dir().map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(&resources).map_err(|e| e.to_string())?.flatten() {
+        let source = entry.path();
+        if !source.is_file() { continue; }
+        let Some(name) = source.file_name() else { continue; };
+        let name_text = name.to_string_lossy();
+        if !(name_text.eq_ignore_ascii_case("yt-dlp.exe") || name_text.eq_ignore_ascii_case("ffmpeg.exe")
+            || name_text.eq_ignore_ascii_case("ffprobe.exe") || name_text.eq_ignore_ascii_case("deno.exe")
+            || name_text.to_ascii_lowercase().ends_with(".dll")) { continue; }
+        let destination = dir.join(name);
+        if destination.is_file() { continue; }
+        let temporary = dir.join(format!("{name_text}.installing"));
+        std::fs::copy(&source, &temporary).map_err(|e| format!("Could not copy bundled {name_text}: {e}"))?;
+        std::fs::rename(&temporary, &destination).map_err(|e| format!("Could not activate bundled {name_text}: {e}"))?;
+    }
+    Ok(())
+}
 #[tauri::command]
 fn tools_status(app: AppHandle) -> Result<bool, String> {
+    copy_bundled_tools_if_missing(&app)?;
     let dir = tools_dir(&app)?;
     Ok(executable_version(&dir.join("yt-dlp.exe"), "--version").is_some()
         && executable_version(&dir.join("ffmpeg.exe"), "-version").is_some()
