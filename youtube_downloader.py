@@ -180,8 +180,13 @@ class DownloaderApp:
             self.playlist_tree.column(col, width=widths[col], minwidth=60, anchor="w" if col=="title" else "center",
                                       stretch=(col=="title"))
         tree_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.playlist_tree.yview)
-        self.playlist_tree.configure(yscrollcommand=tree_scroll.set)
-        self.playlist_tree.pack(side="left", fill="both", expand=True); tree_scroll.pack(side="right", fill="y")
+        hscroll = ttk.Scrollbar(list_frame, orient="horizontal", command=self.playlist_tree.xview)
+        self.playlist_tree.configure(yscrollcommand=tree_scroll.set, xscrollcommand=hscroll.set)
+        list_frame.grid_rowconfigure(0, weight=1)
+        list_frame.grid_columnconfigure(0, weight=1)
+        self.playlist_tree.grid(row=0, column=0, sticky="nsew")
+        tree_scroll.grid(row=0, column=1, sticky="ns")
+        hscroll.grid(row=1, column=0, sticky="ew")
         self.playlist_total_var = tk.StringVar(value="إجمالي القائمة: —")
         tk.Label(self.playlist_tab, textvariable=self.playlist_total_var, font=("Segoe UI", 9, "bold"),
                  fg=ACCENT, bg=CARD, anchor="w").pack(fill="x", padx=12, pady=(0, 12))
@@ -539,7 +544,8 @@ class DownloaderApp:
         self.quality_display_map = {}
         display_values = []
         for quality in qualities:
-            size = self._format_size(self.quality_sizes.get(quality))
+            raw_size = self.quality_sizes.get(quality)
+            size = self._format_size(raw_size) if raw_size else "غير متاح"
             label = f"{quality}  |  {size}"
             self.quality_display_map[label] = quality
             display_values.append(label)
