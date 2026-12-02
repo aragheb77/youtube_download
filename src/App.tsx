@@ -23,7 +23,7 @@ export default function App() {
   const [url,setUrl]=useState(""), [preview,setPreview]=useState<Preview|null>(null), [previewBusy,setPreviewBusy]=useState(false), [previewError,setPreviewError]=useState("");
   const [quality,setQuality]=useState(""), [folder,setFolder]=useState(""), [playlistFolder,setPlaylistFolder]=useState(true), [numbering,setNumbering]=useState(true);
   const [busy,setBusy]=useState(false), [progress,setProgress]=useState(0), [speed,setSpeed]=useState(""), [eta,setEta]=useState("");
-  const [toolsReady,setToolsReady]=useState<boolean|null>(null), [toolsBusy,setToolsBusy]=useState(false), [toolsProgress,setToolsProgress]=useState(0), [toolsStage,setToolsStage]=useState(""), [toolsError,setToolsError]=useState("");
+  const [toolsReady,setToolsReady]=useState<boolean|null>(null), [toolsBusy,setToolsBusy]=useState(false), [autoSetupStarted,setAutoSetupStarted]=useState(false), [toolsProgress,setToolsProgress]=useState(0), [toolsStage,setToolsStage]=useState(""), [toolsError,setToolsError]=useState("");
   const [completed,setCompleted]=useState(false), [completedFolder,setCompletedFolder]=useState("");
   const text=t[lang], rtl=lang==="ar";
   const sizeMap=preview?.sizes||{};
@@ -38,7 +38,7 @@ export default function App() {
     ]).then(fn=>{unlisten=fn;});
     return ()=>{mounted=false;unlisten.forEach(f=>f());};
   },[]);
-  useEffect(()=>{ if(toolsReady===false&&!toolsBusy) void installTools(); },[toolsReady]);
+  useEffect(()=>{ if(toolsReady!==null&&!autoSetupStarted){setAutoSetupStarted(true);void installTools();} },[toolsReady,autoSetupStarted]);
   useEffect(()=>{ if(!toolsReady){setPreview(null);setPreviewBusy(false);return;} const value=url.trim(); if(!value){setPreview(null);setPreviewError("");setPreviewBusy(false);return;}
     if(!validUrl){setPreview(null);setPreviewError("");setPreviewBusy(false);return;}
     setPreview(null);setPreviewBusy(true);setPreviewError("");
