@@ -223,3 +223,30 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![preview, download, cancel_download, default_folder, choose_folder, reveal_path])
         .run(tauri::generate_context!()).expect("error while running ClipNest");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_supported_youtube_hosts_are_accepted() {
+        assert!(validate_url("https://www.youtube.com/watch?v=abc").is_ok());
+        assert!(validate_url("https://youtu.be/abc").is_ok());
+        assert!(validate_url("https://youtube.com/playlist?list=abc").is_ok());
+        assert!(validate_url("https://example.com/watch?v=abc").is_err());
+        assert!(validate_url("file:///C:/private.txt").is_err());
+    }
+    #[test]
+    fn flat_playlist_ids_resolve_to_watch_urls() {
+        let item = json!({"id":"abcdefghijk","title":"Test"});
+        assert_eq!(video_url(&item), "https://www.youtube.com/watch?v=abcdefghijk");
+    }
+    #[test]
+    fn playlist_estimates_are_based_on_all_durations_and_marked_approximate() {
+        let video = json!({"duration": 60, "formats":[{"height":720,"vcodec":"avc1","tbr":1000}]});
+        let entries = vec![json!({"duration":60}),json!({"duration":120})];
+        let sizes = estimate_sizes(&video,&entries);
+        assert_eq!(sizes["720p"]["bytes"].as_u64(), Some(22_500_000));
+        assert_eq!(sizes["720p"]["approximate"].as_bool(), Some(true));
+        assert_eq!(sizes["MP3"]["bytes"].as_u64(), Some(4_320_000));
+    }
+}
