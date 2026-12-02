@@ -116,7 +116,8 @@ fn tools_status(app: AppHandle) -> Result<bool, String> {
     let dir = tools_dir(&app)?;
     Ok(executable_version(&dir.join("yt-dlp.exe"), "--version").is_some()
         && executable_version(&dir.join("ffmpeg.exe"), "-version").is_some()
-        && executable_version(&dir.join("ffprobe.exe"), "-version").is_some())
+        && executable_version(&dir.join("ffprobe.exe"), "-version").is_some()
+        && executable_version(&dir.join("deno.exe"), "--version").is_some())
 }
 #[tauri::command]
 async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
@@ -164,6 +165,39 @@ async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
         let _ = tokio::fs::remove_file(archive).await;
         let _ = tokio::fs::remove_dir_all(extract_dir).await;
     }
+    // Add Deno: modern yt-dlp YouTube extraction requires a JS runtime.
+    let deno_path = dir.join("deno.exe");
+    if force || executable_version(&deno_path, "--version").is_none() {
+        let release: Value = client.get("https://api.github.com/repos/denoland/deno/releases/latest")
+            .send().await.map_err(|e| format!("Could not check Deno release: {e}"))?
+            .error_for_status().map_err(|e| format!("Deno release server returned an error: {e}"))?
+            .json().await.map_err(|e| format!("Could not read Deno release metadata: {e}"))?;
+        let tag = release.get("tag_name").and_then(Value::as_str).ok_or("Deno release tag missing")?;
+        let asset_name = "deno-x86_64-pc-windows-msvc.zip";
+        let asset = release.get("assets").and_then(Value::as_array)
+            .and_then(|items| items.iter().find(|a| a.get("name").and_then(Value::as_str) == Some(asset_name)))
+            .ok_or("Deno Windows x64 release asset missing")?;
+        let asset_url = asset.get("browser_download_url").and_then(Value::as_str).ok_or("Deno download URL missing")?;
+        let checksum_url = format!("https://github.com/denoland/deno/releases/download/{tag}/{asset_name}.sha256sum");
+        let checksum = fetch_text(&client, &checksum_url).await?;
+        let hash = checksum.split_whitespace().next().ok_or("Deno SHA-256 checksum missing")?.to_ascii_lowercase();
+        let archive = dir.join("deno-win-x64.zip");
+        download_verified(&app, &client, asset_url, &archive, &hash, "Deno runtime").await?;
+        let archive_copy = archive.clone();
+        let destination = deno_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let file = std::fs::File::open(archive_copy).map_err(|e| e.to_string())?;
+            let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+            let mut source = zip.by_name("deno.exe").map_err(|e| e.to_string())?;
+            let mut target = std::fs::File::create(destination).map_err(|e| e.to_string())?;
+            std::io::copy(&mut source, &mut target).map_err(|e| e.to_string())?;
+            Ok::<(), String>(())
+        }).await.map_err(|e| format!("Deno extraction task failed: {e}"))??;
+        let _ = tokio::fs::remove_file(archive).await;
+        if executable_version(&deno_path, "--version").is_none() {
+            return Err("Deno installation failed its executable check.".into());
+        }
+    }
     let _ = app.emit("tools-installed", true);
     Ok(())
 }
@@ -179,6 +213,8 @@ async fn json_from_yt(app: &AppHandle, url: &str, playlist: bool) -> Result<Valu
     let mut cmd = Command::new(exe);
     hide_console(&mut cmd);
     cmd.args(["--dump-single-json", "--skip-download", "--no-warnings", "--no-progress", "--ignore-errors"]);
+    let deno = tool_path(app, "deno.exe")?;
+    cmd.arg("--js-runtimes").arg(format!("deno:{}", deno.display()));
     if playlist { cmd.arg("--flat-playlist"); } else { cmd.arg("--no-playlist"); }
     cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let output = timeout(Duration::from_secs(75), cmd.output()).await
@@ -329,6 +365,8 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
         .arg(ffmpeg.parent().unwrap_or(&ffmpeg))
         .arg("--output").arg(template).arg("--paths").arg(&folder);
+    let deno = tool_path(&app, "deno.exe")?;
+    cmd.arg("--js-runtimes").arg(format!("deno:{}", deno.display()));
     if playlist { cmd.args(["--yes-playlist", "--ignore-errors"]); } else { cmd.arg("--no-playlist"); }
     if let (Some(start), Some(end)) = (request.start_seconds, request.end_seconds) {
         cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}"));
@@ -345,28 +383,41 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = pid;
     let stdout = child.stdout.take().ok_or("Missing process stdout")?;
     let stderr = child.stderr.take().ok_or("Missing process stderr")?;
-    let app1 = app.clone(); let app2 = app.clone();
+    let app_out = app.clone();
+    let app_err = app.clone();
     let out_task = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await { emit_output(&app1, &line); }
+        while let Ok(Some(line)) = lines.next_line().await { emit_output(&app_out, &line); }
     });
     let err_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
+        let mut reader = BufReader::new(stderr);
         let mut captured = Vec::new();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if !line.trim().is_empty() { captured.push(line.clone()); }
-            emit_output(&app2, &line);
+        let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\\n', &mut buffer).await {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buffer).trim_end().to_string();
+                    if !line.trim().is_empty() {
+                        if captured.len() >= 100 { captured.remove(0); }
+                        captured.push(line.clone());
+                    }
+                    emit_output(&app_err, &line);
+                }
+                Err(e) => { captured.push(format!("stderr read error: {e}")); break; }
+            }
         }
         captured
     });
-    let status = child.wait().await.map_err(|e| e.to_string())?;
+    let status = child.wait().await.map_err(|e| format!("Could not wait for yt-dlp: {e}"))?;
     let _ = out_task.await;
     let error_lines = err_task.await.unwrap_or_default();
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
     if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
     if status.success() { let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy()})); Ok(()) }
     else {
-        let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\\n");
+        let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
         if detail.is_empty() { Err(format!("yt-dlp failed (exit code {:?}). Check your connection, video availability, or yt-dlp version.", status.code())) }
         else { Err(format!("yt-dlp failed (exit code {:?}):\\n{}", status.code(), detail)) }
     }
