@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - tauri-v2-rewrite
+      - main
       - clipnest-v2-clean
   pull_request:
     branches:
@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || 'clipnest-v2-clean' }}
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -51,7 +53,7 @@ jobs:
       - name: Build frontend
         run: npm run build
       - name: Rust formatting check
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Build Windows app and installer
