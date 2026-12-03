@@ -603,7 +603,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
             return Err(if detail.is_empty() { "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string() } else { format!("yt-dlp failed:\n{}", detail) });
         }
         if files.is_empty() { return Err("yt-dlp exited successfully but did not report any completed media file. Nothing was marked as downloaded.".into()); }
-        let expected_duration = chapter.map(|ch| ch.end_seconds - ch.start_seconds)
+        let expected_duration = chapter.as_ref().map(|ch| ch.end_seconds - ch.start_seconds)
             .or_else(|| request.start_seconds.zip(request.end_seconds).map(|(start, end)| end - start));
         for file in &files { validate_downloaded_media(file, &ffprobe, request.quality == "MP3", expected_duration).await.map_err(|e| format!("Media validation failed for {}: {e}", file.display()))?; }
         if !selected_chapters.is_empty() {
