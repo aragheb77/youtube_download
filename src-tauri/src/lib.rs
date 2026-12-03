@@ -595,8 +595,11 @@ async fn validate_downloaded_media(path: &PathBuf, ffprobe: &PathBuf, require_au
     let streams = String::from_utf8_lossy(&output.stdout);
     let has_video = streams.lines().any(|line| line.trim() == "video");
     let has_audio = streams.lines().any(|line| line.trim() == "audio");
-    if !has_video || (require_audio && !has_audio) {
-        return Err(if !has_video {
+    let valid_streams = if require_audio { has_audio } else { has_video && has_audio };
+    if !valid_streams {
+        return Err(if require_audio {
+            "The downloaded audio file has no valid audio stream; it is incomplete or corrupted.".into()
+        } else if !has_video {
             "The downloaded file has no valid video stream; it is incomplete or corrupted.".into()
         } else {
             "The downloaded video has no audio stream; refusing to report it as a complete audiovisual download.".into()
