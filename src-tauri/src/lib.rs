@@ -394,7 +394,8 @@ async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Comm
                     if completed > reported {
                         reported = completed;
                         let percent = (completed as f64 * 100.0 / chapter_total as f64).min(99.0);
-                        let _ = app.emit("download-progress", json!({"percent":percent,"progressKnown":false,"speed":"","eta":"","downloadedBytes":0,"completedChapters":completed,"totalChapters":chapter_total,"stage":format!("{} / {} chapters downloaded; next chapter in progress",completed,chapter_total)}));
+                        let stage = if completed == chapter_total { format!("All {} selected chapters downloaded; validating next", chapter_total) } else { format!("{} / {} chapters downloaded; next chapter in progress", completed, chapter_total) };
+                        let _ = app.emit("download-progress", json!({"percent":percent,"progressKnown":false,"speed":"","eta":"","downloadedBytes":0,"completedChapters":completed,"totalChapters":chapter_total,"stage":stage}));
                     }
                 }
             }
