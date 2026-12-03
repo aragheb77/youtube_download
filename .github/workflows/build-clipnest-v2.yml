@@ -65,6 +65,14 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or -not ($output -join "")) { throw "Provisioned tool failed runtime smoke test: $($entry[0])" }
             Write-Host "$($entry[0]) runtime check passed."
           }
+          # Re-running installer setup with a healthy toolset must preserve binaries
+          # and must not download/reinstall the tools during an ordinary app update.
+          $before = @("yt-dlp.exe","deno.exe","ffmpeg.exe","ffprobe.exe") | ForEach-Object { (Get-FileHash (Join-Path $toolDir $_) -Algorithm SHA256).Hash }
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File "src-tauri/windows/install-tools.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "Installer upgrade-preservation smoke test failed." }
+          $after = @("yt-dlp.exe","deno.exe","ffmpeg.exe","ffprobe.exe") | ForEach-Object { (Get-FileHash (Join-Path $toolDir $_) -Algorithm SHA256).Hash }
+          if (($before -join "|") -ne ($after -join "|")) { throw "Installer setup modified healthy download tools during an upgrade." }
+          Write-Host "Installer upgrade-preservation check passed."
           $ffmpeg = Join-Path $toolDir "ffmpeg.exe"
           $ffprobe = Join-Path $toolDir "ffprobe.exe"
           $smokeAudio = Join-Path $toolDir "clipnest-smoke.wav"
