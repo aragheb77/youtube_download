@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::Duration};
+use std::{path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{fs::File, io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, time::timeout};
 
@@ -493,6 +493,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         cmd.args(["-f", video_format_selector(&request.quality)]);
     }
     cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s");
+    cmd.arg("--print").arg("after_move:__CLIPNEST_FILE__%(filepath)s");
     cmd.arg(&request.url).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("Could not start downloader: {e}"))?;
     let pid = child.id();
@@ -500,19 +501,27 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     let stdout = child.stdout.take().ok_or("Missing process stdout")?;
     let stderr = child.stderr.take().ok_or("Missing process stderr")?;
     let app_out = app.clone();
-    // Read raw bytes and decode lossily. yt-dlp can emit Windows code-page or
-    // non-UTF8 output; strict UTF-8 line decoding can terminate this reader,
-    // close the pipe early, and make Python fail while flushing stdout (errno 22).
+    let completed_files = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let files_for_reader = completed_files.clone();
+    // Decode yt-dlp output lossily so Windows code-page text cannot close
+    // stdout early. Capture final paths for post-download FFprobe validation.
     let out_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
         let mut buffer = Vec::new();
         loop {
             buffer.clear();
-            match reader.read_until(b'\n', &mut buffer).await {
+            match reader.read_until(b'\\n', &mut buffer).await {
                 Ok(0) => break,
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buffer);
-                    emit_output(&app_out, line.trim_end_matches(|ch| ch == '\r' || ch == '\n'));
+                    let line = line.trim_end_matches(|ch| ch == '\\r' || ch == '\\n');
+                    if let Some(path) = line.strip_prefix("__CLIPNEST_FILE__") {
+                        if let Ok(mut files) = files_for_reader.lock() {
+                            files.push(PathBuf::from(path.trim()));
+                        }
+                    } else {
+                        emit_output(&app_out, line);
+                    }
                 }
                 Err(error) => {
                     let _ = app_out.emit("download-log", format!("stdout reader error: {error}"));
@@ -549,7 +558,19 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
     let _ = tokio::fs::remove_dir_all(&temp_folder).await;
     if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
-    if status.success() { let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy()})); Ok(()) }
+    if status.success() {
+        let files = completed_files.lock().map_err(|_| "Downloaded file list is unavailable.")?.clone();
+        if files.is_empty() {
+            return Err("yt-dlp exited successfully but did not report any completed media file. Nothing was marked as downloaded.".into());
+        }
+        let ffprobe = tool_path(&app, "ffprobe.exe")?;
+        for file in &files {
+            validate_downloaded_media(file, &ffprobe, request.quality == "MP3").await
+                .map_err(|e| format!("Media validation failed for {}: {e}", file.display()))?;
+        }
+        let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy()}));
+        Ok(())
+    }
     else {
         let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
         if detail.contains("HTTP Error 403: Forbidden") {
@@ -557,6 +578,31 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         } else if detail.is_empty() { Err(format!("yt-dlp failed (exit code {:?}). Check your connection, video availability, or yt-dlp version. Incomplete download fragments were cleaned up.", status.code())) }
         else { Err(format!("yt-dlp failed (exit code {:?}):\n{}\nIncomplete download fragments were cleaned up.", status.code(), detail)) }
     }
+}
+async fn validate_downloaded_media(path: &PathBuf, ffprobe: &PathBuf, require_audio: bool) -> Result<(), String> {
+    let metadata = tokio::fs::metadata(path).await
+        .map_err(|e| format!("yt-dlp reported a completed file, but it cannot be inspected: {e}"))?;
+    if metadata.len() < 1024 {
+        return Err("The downloaded file is empty or too small to be valid media.".into());
+    }
+    let mut cmd = Command::new(ffprobe);
+    hide_console(&mut cmd);
+    let output = cmd.args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"])
+        .arg(path).output().await.map_err(|e| format!("Could not validate the downloaded media with FFprobe: {e}"))?;
+    if !output.status.success() {
+        return Err("FFprobe could not read the downloaded file. It may be incomplete or corrupted.".into());
+    }
+    let streams = String::from_utf8_lossy(&output.stdout);
+    let has_video = streams.lines().any(|line| line.trim() == "video");
+    let has_audio = streams.lines().any(|line| line.trim() == "audio");
+    if !has_video || (require_audio && !has_audio) {
+        return Err(if !has_video {
+            "The downloaded file has no valid video stream; it is incomplete or corrupted.".into()
+        } else {
+            "The downloaded video has no audio stream; refusing to report it as a complete audiovisual download.".into()
+        });
+    }
+    Ok(())
 }
 fn emit_output(app: &AppHandle, line: &str) {
     if let Some(index) = line.find("__CLIPNEST_PROGRESS__") {
