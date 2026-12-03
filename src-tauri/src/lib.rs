@@ -344,12 +344,26 @@ async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Comm
     let stdout = child.stdout.take().ok_or("Missing process stdout")?;
     let stderr = child.stderr.take().ok_or("Missing process stderr")?;
     let app_out = app.clone();
-stdout reader    let app_err = app.clone();
+    let out_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout); let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\\n', &mut buffer).await {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buffer).trim_end_matches(|ch| ch == '\\r' || ch == '\\n').to_string();
+                    emit_output(&app_out, &line);
+                }
+                Err(error) => { let _ = app_out.emit("download-log", format!("stdout reader error: {error}")); break; }
+            }
+        }
+    });
+    let app_err = app.clone();
     let err_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stderr); let mut captured = Vec::new(); let mut buffer = Vec::new();
         loop {
             buffer.clear();
-            match reader.read_until(b'\n', &mut buffer).await {
+            match reader.read_until(b'\\n', &mut buffer).await {
                 Ok(0) => break,
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buffer).trim_end().to_string();
@@ -384,7 +398,9 @@ async fn json_from_yt(app: &AppHandle, url: &str, playlist: bool) -> Result<Valu
     cmd.arg("--remote-components").arg("ejs:github");
     if playlist { cmd.arg("--flat-playlist"); } else { cmd.arg("--no-playlist"); }
     cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-timeout        .map_err(|e| format!("Could not start yt-dlp: {e}"))?;
+    let output = timeout(Duration::from_secs(300), cmd.output()).await
+        .map_err(|_| "Preview timed out after 5 minutes. YouTube metadata is taking unusually long; check the connection or try again later.".to_string())?
+        .map_err(|e| format!("Could not start yt-dlp: {e}"))?;
     if !output.status.success() && output.stdout.is_empty() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -582,7 +598,29 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     else { cmd.args(["-f", video_format_selector(&request.quality)]); }
     cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s");
     cmd.arg("--print").arg("after_move:__CLIPNEST_FILE__%(filepath)s").arg(&request.url);
-post run    if chapters_mode {
+    let initial_stage = if chapters_mode { format!("Downloading {} selected chapter(s); section progress may be limited by YouTube", selected_chapters.len()) }
+        else if has_partial_range { "Downloading selected time range; section progress may be limited by YouTube".to_string() }
+        else if playlist { format!("Downloading {} selected playlist item(s)", request.selected_playlist_items.len()) }
+        else { "Downloading media".to_string() };
+    let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":initial_stage}));
+    let run_result = run_ytdlp_command(&app, &state, cmd).await;
+    let (success, error_lines) = match run_result {
+        Ok(result) => result,
+        Err(error) => { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(error); }
+    };
+    if state.cancelled.load(Ordering::SeqCst) { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err("Download cancelled.".into()); }
+    if !success {
+        let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+        let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\\n");
+        if detail.contains("HTTP Error 403: Forbidden") { return Err(format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry.\\n{}", detail)); }
+        return Err(if detail.is_empty() { "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string() } else { format!("yt-dlp failed:\\n{}", detail) });
+    }
+    let mut files = match collect_media_files(&staged_output) {
+        Ok(files) => files,
+        Err(error) => { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(error); }
+    };
+    if files.is_empty() { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err("yt-dlp exited successfully but produced no completed media file in its isolated output directory.".into()); }
+    if chapters_mode {
         files.sort_by_key(|path| path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default());
         if files.len() != selected_chapters.len() { return Err(format!("Requested {} chapters, but yt-dlp completed {} section files. Some selected chapters may have failed.", selected_chapters.len(), files.len())); }
         let id = safe_filename_component(&youtube_id_from_url(&request.url), 20);
@@ -597,7 +635,37 @@ post run    if chapters_mode {
         }
         files = renamed;
     }
-finalize outputs    Ok(())
+    let expected_range = request.start_seconds.zip(request.end_seconds).map(|(start, end)| end - start);
+    let _ = app.emit("download-progress", json!({"percent":96.0,"speed":"","eta":"","downloadedBytes":0,"stage":"Validating downloaded media"}));
+    for (i, file) in files.iter().enumerate() {
+        let expected_duration = if chapters_mode { selected_chapters.get(i).map(|ch| ch.end_seconds - ch.start_seconds) } else { expected_range };
+        if let Err(error) = validate_downloaded_media(file, &ffprobe, request.quality == "MP3", expected_duration).await {
+            let display_path = file.display().to_string();
+            let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+            return Err(format!("Media validation failed for {}: {error}", display_path));
+        }
+    }
+    let mut finalized_files = Vec::with_capacity(files.len());
+    for file in files.drain(..) {
+        let relative = match file.strip_prefix(&staged_output) {
+            Ok(relative) => relative.to_path_buf(),
+            Err(error) => { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(format!("Cannot resolve staged output path: {error}")); }
+        };
+        let destination = folder.join(relative);
+        if let Some(parent) = destination.parent() {
+            if let Err(error) = tokio::fs::create_dir_all(parent).await { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(format!("Cannot create final output folder: {error}")); }
+        }
+        let destination = unique_output_path(destination);
+        if let Err(error) = tokio::fs::rename(&file, &destination).await {
+            let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+            return Err(format!("Could not move validated media into the selected download folder: {error}"));
+        }
+        finalized_files.push(destination);
+    }
+    let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+    let _ = app.emit("download-progress", json!({"percent":100.0,"speed":"","eta":"","downloadedBytes":0,"stage":"Download complete"}));
+    let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": finalized_files.len()}));
+    Ok(())
 }
 fn collect_media_files(root: &PathBuf) -> Result<Vec<PathBuf>, String> {
     fn visit(directory: &PathBuf, found: &mut Vec<PathBuf>) -> Result<(), String> {
