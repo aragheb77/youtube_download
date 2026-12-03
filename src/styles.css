@@ -119,3 +119,6 @@
 [data-theme="light"] .section-mode-select button.active{background:#7058db;border-color:#7058db;color:#fff}
 [data-theme="light"] .chapter-selection .card-heading strong,[data-theme="light"] .chapter-title{color:#172338}
 @media(max-width:760px){.chapter-item{gap:7px;padding:9px}.chapter-time{min-width:60px;font-size:9px}.chapter-title{font-size:10px}}
+
+.download-success{display:flex;align-items:center;gap:8px;margin-top:13px;padding:10px 12px;border:1px solid rgba(64,190,145,.32);background:rgba(41,153,115,.10);color:#52cba1;border-radius:10px;font-size:11px;font-weight:700}
+[data-theme="light"] .download-success{background:#ecfdf5;border-color:#a7f3d0;color:#047857}
