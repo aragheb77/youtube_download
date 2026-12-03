@@ -60,6 +60,8 @@ Use only content you own, have permission to save, or that the platform explicit
 
 ## User settings, progress and performance
 
+- Fragment-based media streams use a conservative four-way yt-dlp fragment concurrency setting; progressive HTTP streams ignore it. It can improve throughput where the source supports parallel fragments, but YouTube may still throttle requests.
+
 - The Settings window is available beside the language and theme controls. It stores UI scale, theme, accent color, background color, and text color locally. Reset appearance restores the default dark palette and scale.
 - Download tool repair/reinstallation (yt-dlp, Deno, FFmpeg and FFprobe) is included in Settings, with confirmation and progress feedback. Existing tools are retained if the staged update fails.
 - Download progress uses yt-dlp's reported percentage and byte totals where available. When no trustworthy percentage is exposed, ClipNest shows an animated indeterminate bar instead of inventing a fixed 0% reading.

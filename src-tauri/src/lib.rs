@@ -616,7 +616,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     tokio::fs::create_dir_all(&staged_temp).await.map_err(|e| format!("Cannot create isolated temporary folder: {e}"))?;
     let mut cmd = Command::new(&exe);
     hide_console(&mut cmd);
-    cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
+    cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--concurrent-fragments", "4", "--merge-output-format", "mp4", "--ffmpeg-location"])
         .arg(ffmpeg.parent().unwrap_or(&ffmpeg)).arg("--output").arg(output_template)
         .arg("--paths").arg(format!("home:{}", staged_output.display()))
         .arg("--paths").arg(format!("temp:{}", staged_temp.display()));
