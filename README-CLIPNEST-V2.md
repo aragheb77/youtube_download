@@ -45,3 +45,14 @@ Builds download yt-dlp and Deno from their official GitHub releases and FFmpeg e
 ## Legal
 
 Use only content you own, have permission to save, or that the platform explicitly makes available for download. Respect YouTube's terms, copyright, and content-owner rights. ClipNest does not implement DRM circumvention, authentication bypass, or paid-access bypass.
+
+
+## Playlist selection and partial sections
+
+- Playlist preview shows the full ordered list, starts numbering at item 01, and selects every item by default. Users can select or deselect individual videos; the backend passes the chosen playlist indices to yt-dlp so unselected items are not downloaded.
+- Changing the YouTube URL resets URL-specific choices (format/quality, partial range, chapter and playlist selections, playlist options, and the save folder back to the app's default download directory).
+- Partial range inputs use a numeric HH:MM:SS mask and are validated against source duration in both the UI and Rust backend.
+- When chapter metadata is available, the partial-download panel offers a chapter selector. Selected chapters are fetched as individual section jobs and saved as separate files with chapter numbering and sanitized chapter titles. A single chapter selection is supported; custom start/end range remains available.
+- Partial range and chapter jobs use yt-dlp's --download-sections; the app does not intentionally fetch the entire source and trim it locally. yt-dlp reports transferred media bytes during progress. YouTube can throttle section requests independently of requested segment size, so a small segment may still take longer than expected; transfer-byte display helps diagnose this and does not include all protocol overhead.
+- Completed file paths are captured with explicit UTF-8 output settings, then checked using the installed absolute FFprobe path. Validation checks stream presence and requested section duration; a validation/tooling error is distinct from an yt-dlp download failure.
+- Long playlist preview timeout was raised to 180 seconds and the app avoids a second full metadata extraction for the playlist's first item.
