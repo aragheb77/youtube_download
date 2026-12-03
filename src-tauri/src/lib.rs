@@ -269,7 +269,7 @@ async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
             let mut target = std::fs::File::create(&staged).map_err(|e| e.to_string())?;
             std::io::copy(&mut source, &mut target).map_err(|e| e.to_string())?;
             target.sync_all().map_err(|e| e.to_string())?;
-            Ok::<(), String>(staged)
+            Ok::<PathBuf, String>(staged)
         }).await.map_err(|e| format!("Deno extraction task failed: {e}"))??;
         atomic_replace_file(&staged_deno, &deno_path).await?;
         let _ = tokio::fs::remove_file(archive).await;
@@ -320,7 +320,6 @@ async fn json_from_yt(app: &AppHandle, url: &str, playlist: bool) -> Result<Valu
     cmd.args(["--dump-single-json", "--skip-download", "--no-warnings", "--no-progress", "--ignore-errors"]);
     let deno = tool_path(app, "deno.exe")?;
     cmd.arg("--js-runtimes").arg(format!("deno:{}", deno.display()));
-    cmd.arg("--remote-components").arg("ejs:github");
     cmd.arg("--remote-components").arg("ejs:github");
     if playlist { cmd.arg("--flat-playlist"); } else { cmd.arg("--no-playlist"); }
     cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
