@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::Duration};
+use std::{path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{fs::File, io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, time::timeout};
 
@@ -337,32 +337,14 @@ fn safe_filename_component(value: &str, max_chars: usize) -> String {
     let result: String = trimmed.chars().take(max_chars).collect();
     if result.is_empty() { "Chapter".to_string() } else { result }
 }
-async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Command) -> Result<(bool, Vec<PathBuf>, Vec<String>), String> {
+async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Command) -> Result<(bool, Vec<String>), String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("Could not start downloader: {e}"))?;
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = child.id();
     let stdout = child.stdout.take().ok_or("Missing process stdout")?;
     let stderr = child.stderr.take().ok_or("Missing process stderr")?;
     let app_out = app.clone();
-    let completed_files = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
-    let files_for_reader = completed_files.clone();
-    let out_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(stdout); let mut buffer = Vec::new();
-        loop {
-            buffer.clear();
-            match reader.read_until(b'\n', &mut buffer).await {
-                Ok(0) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buffer).trim_end_matches(|ch| ch == '\r' || ch == '\n').to_string();
-                    if let Some(path) = line.strip_prefix("__CLIPNEST_FILE__") {
-                        if let Ok(mut files) = files_for_reader.lock() { files.push(PathBuf::from(path.trim())); }
-                    } else { emit_output(&app_out, &line); }
-                }
-                Err(error) => { let _ = app_out.emit("download-log", format!("stdout reader error: {error}")); break; }
-            }
-        }
-    });
-    let app_err = app.clone();
+stdout reader    let app_err = app.clone();
     let err_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stderr); let mut captured = Vec::new(); let mut buffer = Vec::new();
         loop {
@@ -382,8 +364,7 @@ async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Comm
     let status = child.wait().await.map_err(|e| format!("Could not wait for yt-dlp: {e}"))?;
     let _ = out_task.await; let error_lines = err_task.await.unwrap_or_default();
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
-    let files = completed_files.lock().map_err(|_| "Downloaded file list is unavailable.")?.clone();
-    Ok((status.success(), files, error_lines))
+    Ok((status.success(), error_lines))
 }
 fn validate_url(url: &str) -> Result<(), String> {
     let u = url.trim().to_lowercase();
@@ -403,9 +384,7 @@ async fn json_from_yt(app: &AppHandle, url: &str, playlist: bool) -> Result<Valu
     cmd.arg("--remote-components").arg("ejs:github");
     if playlist { cmd.arg("--flat-playlist"); } else { cmd.arg("--no-playlist"); }
     cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let output = timeout(Duration::from_secs(180), cmd.output()).await
-        .map_err(|_| "Preview timed out after 3 minutes. The playlist or video metadata server may be responding slowly; try again.".to_string())?
-        .map_err(|e| format!("Could not start yt-dlp: {e}"))?;
+timeout        .map_err(|e| format!("Could not start yt-dlp: {e}"))?;
     if !output.status.success() && output.stdout.is_empty() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -571,12 +550,16 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         format!("%(title).130B [%(id)s] - section {}-{}%(ext)s", start_label, end_label)
     } else { base_template.to_string() };
     let temp_folder = folder.join(format!(".clipnest-temp-{}", std::process::id()));
-    tokio::fs::create_dir_all(&temp_folder).await.map_err(|e| format!("Cannot create temporary download folder: {e}"))?;
+    let staged_output = temp_folder.join("output");
+    let staged_temp = temp_folder.join("temp");
+    tokio::fs::create_dir_all(&staged_output).await.map_err(|e| format!("Cannot create isolated output folder: {e}"))?;
+    tokio::fs::create_dir_all(&staged_temp).await.map_err(|e| format!("Cannot create isolated temporary folder: {e}"))?;
     let mut cmd = Command::new(&exe);
     hide_console(&mut cmd);
     cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
-        .arg(ffmpeg.parent().unwrap_or(&ffmpeg)).arg("--output").arg(output_template).arg("--paths").arg(&folder)
-        .arg("--paths").arg(format!("temp:{}", temp_folder.display()));
+        .arg(ffmpeg.parent().unwrap_or(&ffmpeg)).arg("--output").arg(output_template)
+        .arg("--paths").arg(format!("home:{}", staged_output.display()))
+        .arg("--paths").arg(format!("temp:{}", staged_temp.display()));
     cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
     cmd.arg("--js-runtimes").arg(format!("deno:{}", deno.display())).arg("--remote-components").arg("ejs:github");
     if playlist {
@@ -599,17 +582,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     else { cmd.args(["-f", video_format_selector(&request.quality)]); }
     cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s");
     cmd.arg("--print").arg("after_move:__CLIPNEST_FILE__%(filepath)s").arg(&request.url);
-    let run_result = run_ytdlp_command(&app, &state, cmd).await;
-    let _ = tokio::fs::remove_dir_all(&temp_folder).await;
-    let (success, mut files, error_lines) = run_result?;
-    if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
-    if !success {
-        let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        if detail.contains("HTTP Error 403: Forbidden") { return Err(format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry.\n{}", detail)); }
-        return Err(if detail.is_empty() { "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string() } else { format!("yt-dlp failed:\n{}", detail) });
-    }
-    if files.is_empty() { return Err("yt-dlp exited successfully but did not report any completed media file. Nothing was marked as downloaded.".into()); }
-    if chapters_mode {
+post run    if chapters_mode {
         files.sort_by_key(|path| path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default());
         if files.len() != selected_chapters.len() { return Err(format!("Requested {} chapters, but yt-dlp completed {} section files. Some selected chapters may have failed.", selected_chapters.len(), files.len())); }
         let id = safe_filename_component(&youtube_id_from_url(&request.url), 20);
@@ -617,22 +590,33 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         for (file, chapter) in files.iter().zip(selected_chapters.iter()) {
             let title = safe_filename_component(&chapter.title, 100);
             let ext = file.extension().and_then(|e| e.to_str()).unwrap_or(if request.quality == "MP3" { "mp3" } else { "mp4" });
-            let target = folder.join(format!("{:02} - {} [{}].{}", chapter.index, title, id, ext));
+            let target = staged_output.join(format!("{:02} - {} [{}].{}", chapter.index, title, id, ext));
             let target = unique_output_path(target);
             std::fs::rename(file, &target).map_err(|e| format!("Could not rename chapter {} output: {e}", chapter.index))?;
             renamed.push(target);
         }
         files = renamed;
     }
-    let expected_range = request.start_seconds.zip(request.end_seconds).map(|(start, end)| end - start);
-    for (i, file) in files.iter().enumerate() {
-        let expected_duration = if chapters_mode { selected_chapters.get(i).map(|ch| ch.end_seconds - ch.start_seconds) } else { expected_range };
-        validate_downloaded_media(file, &ffprobe, request.quality == "MP3", expected_duration).await
-            .map_err(|e| format!("Media validation failed for {}: {e}", file.display()))?;
+finalize outputs    Ok(())
+}
+fn collect_media_files(root: &PathBuf) -> Result<Vec<PathBuf>, String> {
+    fn visit(directory: &PathBuf, found: &mut Vec<PathBuf>) -> Result<(), String> {
+        let entries = std::fs::read_dir(directory).map_err(|e| format!("Could not inspect isolated download output: {e}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("Could not read isolated output entry: {e}"))?;
+            let path = entry.path();
+            if path.is_dir() { visit(&path, found)?; }
+            else if path.is_file() {
+                let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                if matches!(extension.as_str(), "mp4" | "m4a" | "webm" | "mkv" | "mov" | "avi" | "mp3" | "opus" | "ogg" | "wav" | "flac" | "aac" | "mpeg" | "mpg" | "ts" | "3gp") { found.push(path); }
+            }
+        }
+        Ok(())
     }
-    if chapters_mode { let _ = app.emit("download-progress", json!({"percent":100.0,"speed":"","eta":"","downloadedBytes":0,"stage":format!("Completed {} chapter files",files.len())})); }
-    let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": files.len()}));
-    Ok(())
+    let mut files = Vec::new();
+    visit(root, &mut files)?;
+    files.sort();
+    Ok(files)
 }
 fn unique_output_path(path: PathBuf) -> PathBuf {
     if !path.exists() { return path; }
@@ -689,7 +673,8 @@ fn emit_output(app: &AppHandle, line: &str) {
         let _ = app.emit("download-progress", json!({
             "percent": p.first().unwrap_or(&"0%").trim().trim_end_matches('%').parse::<f64>().unwrap_or(0.0),
             "speed": p.get(1).unwrap_or(&"").trim(), "eta": p.get(2).unwrap_or(&"").trim(),
-            "downloadedBytes": p.get(3).unwrap_or(&"0").trim().parse::<u64>().unwrap_or(0)
+            "downloadedBytes": p.get(3).unwrap_or(&"0").trim().parse::<u64>().unwrap_or(0),
+            "stage": "Downloading media"
         }));
     } else if !line.trim().is_empty() { let _ = app.emit("download-log", line.to_string()); }
 }
@@ -758,6 +743,26 @@ mod tests {
         assert!(duration_is_close(301.5, 300.0));
         assert!(!duration_is_close(3600.0, 300.0));
         assert!(!duration_is_close(0.0, 300.0));
+    }
+    #[test]
+    fn media_output_collection_finds_unicode_named_files_recursively_and_ignores_temp_data() {
+        let root = std::env::temp_dir().join(format!("clipnest-output-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("playlist")).unwrap();
+        std::fs::write(root.join("playlist").join("01 - مقدمة.mp4"), b"media").unwrap();
+        std::fs::write(root.join("fragment.part"), b"temporary").unwrap();
+        std::fs::write(root.join("thumbnail.jpg"), b"image").unwrap();
+        let files = collect_media_files(&root).unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].file_name().unwrap().to_string_lossy().contains("مقدمة"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn partial_range_validation_rejects_invalid_or_out_of_bounds_ranges() {
+        assert!(validate_partial_range(Some(0.0), Some(300.0), Some(600.0), false).is_ok());
+        assert!(validate_partial_range(Some(300.0), Some(300.0), Some(600.0), false).is_err());
+        assert!(validate_partial_range(Some(0.0), Some(601.0), Some(600.0), false).is_err());
+        assert!(validate_partial_range(Some(0.0), Some(10.0), Some(600.0), true).is_err());
     }
     #[test]
     fn chapter_metadata_uses_next_start_and_duration_for_missing_end_times() {
