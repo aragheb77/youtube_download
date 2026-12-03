@@ -94,3 +94,28 @@
 [data-theme="light"] .partial-range input { background:#fff; color:#172338; border-color:#cbd5e1; }
 [data-theme="light"] .partial-range label { color:#475569; }
 .partial-range small { color:var(--muted); }
+
+/* Playlist item and chapter selection controls */
+.selection-actions{display:flex;gap:8px;align-items:center;margin:0 0 12px;flex-wrap:wrap}
+.selection-actions button,.section-mode-select button{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:9px;padding:7px 11px;font-size:10px;font-weight:700}
+.selection-actions button:hover,.section-mode-select button:hover{border-color:var(--accent)}
+.playlist-item input,.chapter-item input{accent-color:var(--accent);width:14px;height:14px;flex-shrink:0;margin:0}
+.playlist-item{cursor:pointer}
+.section-mode-select{display:flex;gap:8px;flex-wrap:wrap}
+.section-mode-select button.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.partial-options{display:flex;flex-direction:column;gap:13px}
+.chapter-selection{display:flex;flex-direction:column;gap:10px;min-width:0}
+.chapter-selection .card-heading{margin:0;gap:10px;flex-wrap:wrap}
+.chapter-selection .card-heading strong{font-size:12px;color:var(--text)}
+.chapter-selection .selection-actions{margin:0}
+.chapter-list{max-height:270px;overflow:auto;border:1px solid var(--line);border-radius:11px}
+.chapter-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer;min-width:0}
+.chapter-item:last-child{border-bottom:0}
+.chapter-number{color:var(--accent);font-size:10px;font-weight:800;min-width:22px}
+.chapter-time{color:var(--muted);font:10px/1.4 Consolas,monospace;min-width:66px;direction:ltr}
+.chapter-title{flex:1;min-width:0;color:var(--text);font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+.chapter-selection small{color:var(--muted);font-size:10px;line-height:1.5}
+[data-theme="light"] .selection-actions button,[data-theme="light"] .section-mode-select button{background:#f8fafc;border-color:#dbe3ee;color:#334155}
+[data-theme="light"] .section-mode-select button.active{background:#7058db;border-color:#7058db;color:#fff}
+[data-theme="light"] .chapter-selection .card-heading strong,[data-theme="light"] .chapter-title{color:#172338}
+@media(max-width:760px){.chapter-item{gap:7px;padding:9px}.chapter-time{min-width:60px;font-size:9px}.chapter-title{font-size:10px}}
