@@ -626,7 +626,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     }
     if request.quality == "MP3" { cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]); }
     else { cmd.args(["-f", video_format_selector(&request.quality)]); }
-    cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s");
+    cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s");
     cmd.arg(&request.url);
     let initial_stage = if chapters_mode { format!("Downloading {} selected chapter(s); section progress may be limited by YouTube", selected_chapters.len()) }
         else if has_partial_range { "Downloading selected time range; section progress may be limited by YouTube".to_string() }
@@ -769,15 +769,39 @@ async fn validate_downloaded_media(path: &PathBuf, ffprobe: &PathBuf, require_au
     }
     Ok(())
 }
+fn parse_progress_percent(line: &str) -> Option<f64> {
+    let before_percent = line.split_once('%')?.0;
+    let value = before_percent.split_whitespace().last()?.trim().parse::<f64>().ok()?;
+    (value.is_finite() && (0.0..=100.0).contains(&value)).then_some(value)
+}
+fn parse_progress_field(line: &str, start: &str, end: &str) -> Option<String> {
+    let after = line.split_once(start)?.1;
+    let value = if end.is_empty() { after } else { after.split_once(end)?.0 };
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
 fn emit_output(app: &AppHandle, line: &str) {
+    // Fallback parser for yt-dlp versions/downloaders that print their normal
+    // progress line instead of the custom template marker.
+    if line.starts_with("[download]") && line.contains('%') && !line.contains("__CLIPNEST_PROGRESS__") {
+        if let Some(percent) = parse_progress_percent(line) {
+            let _ = app.emit("download-progress", json!({"percent":percent,"progressKnown":true,"speed":parse_progress_field(line," at "," ETA ").unwrap_or_default(),"eta":parse_progress_field(line," ETA ","").unwrap_or_default(),"downloadedBytes":0,"stage":"Downloading media"}));
+            return;
+        }
+    }
     if let Some(index) = line.find("__CLIPNEST_PROGRESS__") {
         let data = &line[index + "__CLIPNEST_PROGRESS__".len()..];
         let p: Vec<&str> = data.split('|').collect();
+        let percent = p.first().unwrap_or(&"0%").trim().trim_end_matches('%').parse::<f64>().unwrap_or(0.0);
+        let downloaded = p.get(3).unwrap_or(&"0").trim().parse::<u64>().unwrap_or(0);
+        let total = p.get(4).unwrap_or(&"0").trim().parse::<u64>().unwrap_or(0);
+        let estimated = p.get(5).unwrap_or(&"0").trim().parse::<u64>().unwrap_or(0);
+        let known = percent > 0.0 || total > 0 || estimated > 0;
+        let actual_percent = if total > 0 { downloaded as f64 * 100.0 / total as f64 } else if estimated > 0 { downloaded as f64 * 100.0 / estimated as f64 } else { percent };
         let _ = app.emit("download-progress", json!({
-            "percent": p.first().unwrap_or(&"0%").trim().trim_end_matches('%').parse::<f64>().unwrap_or(0.0),
+            "percent": actual_percent.clamp(0.0, 100.0), "progressKnown": known,
             "speed": p.get(1).unwrap_or(&"").trim(), "eta": p.get(2).unwrap_or(&"").trim(),
-            "downloadedBytes": p.get(3).unwrap_or(&"0").trim().parse::<u64>().unwrap_or(0),
-            "stage": "Downloading media"
+            "downloadedBytes": downloaded, "stage": "Downloading media"
         }));
     } else if !line.trim().is_empty() { let _ = app.emit("download-log", line.to_string()); }
 }
@@ -977,4 +1001,16 @@ mod tests {
         assert_eq!(sizes["720p"]["approximate"].as_bool(), Some(true));
         assert_eq!(sizes["MP3"]["bytes"].as_u64(), Some(4_320_000));
     }
+    #[test]
+    fn progress_parser_reads_yt_dlp_default_progress() {
+        assert_eq!(parse_progress_percent("[download]  34.5% of 10.00MiB at 2.00MiB/s ETA 00:03"), Some(34.5));
+        assert_eq!(parse_progress_percent("[download] 100% of 10.00MiB"), Some(100.0));
+        assert_eq!(parse_progress_percent("[Merger] Merging formats into"), None);
+    }
+    #[test]
+    fn progress_parser_rejects_invalid_percent() {
+        assert_eq!(parse_progress_percent("[download] 120% of 1MiB"), None);
+        assert_eq!(parse_progress_percent("[download] unknown% of 1MiB"), None);
+    }
+
 }
