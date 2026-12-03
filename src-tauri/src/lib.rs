@@ -579,7 +579,8 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
         cmd.arg("--js-runtimes").arg(format!("deno:{}", deno)).arg("--remote-components").arg("ejs:github");
         if playlist {
-            cmd.args(["--yes-playlist", "--ignore-errors"]);
+            if request.selected_playlist_items.iter().any(|index| *index == 0) { return Err("Playlist item indices must start at 1.".into()); }
+            cmd.arg("--yes-playlist");
             let mut selected_indices = request.selected_playlist_items.clone();
             selected_indices.sort_unstable();
             selected_indices.dedup();
