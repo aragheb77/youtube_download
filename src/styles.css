@@ -122,3 +122,7 @@
 
 .download-success{display:flex;align-items:center;gap:8px;margin-top:13px;padding:10px 12px;border:1px solid rgba(64,190,145,.32);background:rgba(41,153,115,.10);color:#52cba1;border-radius:10px;font-size:11px;font-weight:700}
 [data-theme="light"] .download-success{background:#ecfdf5;border-color:#a7f3d0;color:#047857}
+
+/* Keep the user informed while FFmpeg section extraction has no byte-level progress. */
+.progress-fill.indeterminate{width:34%!important;animation:clipnest-progress-sweep 1.35s ease-in-out infinite}
+@keyframes clipnest-progress-sweep{0%{transform:translateX(-115%)}100%{transform:translateX(330%)}}
