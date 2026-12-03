@@ -476,6 +476,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         .arg("--output").arg(template).arg("--paths").arg(&folder);
     let deno = tool_path(&app, "deno.exe")?;
     cmd.arg("--js-runtimes").arg(format!("deno:{}", deno.display()));
+    cmd.arg("--remote-components").arg("ejs:github");
     if playlist { cmd.args(["--yes-playlist", "--ignore-errors"]); } else { cmd.arg("--no-playlist"); }
     if let (Some(start), Some(end)) = (request.start_seconds, request.end_seconds) {
         cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}"));
