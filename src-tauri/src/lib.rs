@@ -462,6 +462,11 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     let ffmpeg = tool_path(&app, "ffmpeg.exe")?;
     let folder = PathBuf::from(&request.folder);
     std::fs::create_dir_all(&folder).map_err(|e| format!("Cannot create download folder: {e}"))?;
+    // Keep yt-dlp's in-progress fragments in a per-download temp directory.
+    // A 403 or interrupted stream must never leave a misleading broken MP4
+    // beside completed downloads.
+    let temp_folder = folder.join(format!(".clipnest-temp-{}", std::process::id()));
+    tokio::fs::create_dir_all(&temp_folder).await.map_err(|e| format!("Cannot create temporary download folder: {e}"))?;
     let template = if playlist && request.playlist_folder {
         if request.numbering { "%(playlist_title)s/%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s" }
         else { "%(playlist_title)s/%(title).150B [%(id)s].%(ext)s" }
@@ -473,7 +478,8 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     cmd.args(["--newline", "--no-color", "--windows-filenames", "--continue", "--retries", "3",
         "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
         .arg(ffmpeg.parent().unwrap_or(&ffmpeg))
-        .arg("--output").arg(template).arg("--paths").arg(&folder);
+        .arg("--output").arg(template).arg("--paths").arg(&folder)
+        .arg("--paths").arg(format!("temp:{}", temp_folder.display()));
     let deno = tool_path(&app, "deno.exe")?;
     cmd.arg("--js-runtimes").arg(format!("deno:{}", deno.display()));
     cmd.arg("--remote-components").arg("ejs:github");
@@ -541,12 +547,15 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     let _ = out_task.await;
     let error_lines = err_task.await.unwrap_or_default();
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
+    let _ = tokio::fs::remove_dir_all(&temp_folder).await;
     if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
     if status.success() { let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy()})); Ok(()) }
     else {
         let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        if detail.is_empty() { Err(format!("yt-dlp failed (exit code {:?}). Check your connection, video availability, or yt-dlp version.", status.code())) }
-        else { Err(format!("yt-dlp failed (exit code {:?}):\n{}", status.code(), detail)) }
+        if detail.contains("HTTP Error 403: Forbidden") {
+            Err(format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry; if it persists, the video or your network/IP may require a different YouTube session. Incomplete download fragments were cleaned up.\n{}", detail))
+        } else if detail.is_empty() { Err(format!("yt-dlp failed (exit code {:?}). Check your connection, video availability, or yt-dlp version. Incomplete download fragments were cleaned up.", status.code())) }
+        else { Err(format!("yt-dlp failed (exit code {:?}):\n{}\nIncomplete download fragments were cleaned up.", status.code(), detail)) }
     }
 }
 fn emit_output(app: &AppHandle, line: &str) {
