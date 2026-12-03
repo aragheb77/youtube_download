@@ -527,6 +527,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     let playlist = request.mode == "playlist";
     if playlist && !request.url.contains("list=") { return Err("This URL does not contain a playlist.".into()); }
     if playlist && request.selected_playlist_items.is_empty() { return Err("Select at least one playlist item to download.".into()); }
+    if playlist && request.selected_playlist_items.iter().any(|index| *index == 0) { return Err("Playlist item indices must start at 1.".into()); }
     if !playlist && !request.selected_playlist_items.is_empty() { return Err("Playlist selections are not valid for a single video.".into()); }
     if !request.selected_chapters.is_empty() && (playlist || request.start_seconds.is_some() || request.end_seconds.is_some()) {
         return Err("Choose either playlist items, chapter downloads, or one custom time range—not multiple modes at once.".into());
@@ -579,7 +580,6 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
         cmd.arg("--js-runtimes").arg(format!("deno:{}", deno)).arg("--remote-components").arg("ejs:github");
         if playlist {
-            if request.selected_playlist_items.iter().any(|index| *index == 0) { return Err("Playlist item indices must start at 1.".into()); }
             cmd.arg("--yes-playlist");
             let mut selected_indices = request.selected_playlist_items.clone();
             selected_indices.sort_unstable();
@@ -593,8 +593,9 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s");
         cmd.arg("--print").arg("after_move:__CLIPNEST_FILE__%(filepath)s").arg(&request.url);
         if let Some(ch) = chapter { let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":format!("Chapter {} of {}",ch.index,selected_chapters.len())})); }
-        let (success, files, error_lines) = run_ytdlp_command(&app, &state, cmd).await?;
+        let run_result = run_ytdlp_command(&app, &state, cmd).await;
         let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+        let (success, files, error_lines) = run_result?;
         if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
         if !success {
             let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
