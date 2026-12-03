@@ -324,6 +324,13 @@ fn chapters_from_metadata(info: &Value) -> Vec<Chapter> {
         Some(Chapter { index: i + 1, title: chapter.get("title").and_then(Value::as_str).unwrap_or("Chapter").to_string(), start_seconds: start, end_seconds: end })
     }).collect()
 }
+fn youtube_id_from_url(url: &str) -> String {
+    if let Some(id) = url.split("v=").nth(1) { return id.split(['&', '#']).next().unwrap_or("video").to_string(); }
+    for marker in ["youtu.be/", "/shorts/", "/embed/"] {
+        if let Some(rest) = url.split(marker).nth(1) { return rest.split(['?', '&', '#', '/']).next().unwrap_or("video").to_string(); }
+    }
+    "video".to_string()
+}
 fn safe_filename_component(value: &str, max_chars: usize) -> String {
     let cleaned: String = value.chars().map(|ch| if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '-' } else { ch }).collect();
     let trimmed = cleaned.trim().trim_matches('.');
@@ -557,7 +564,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         tokio::fs::create_dir_all(&temp_folder).await.map_err(|e| format!("Cannot create temporary download folder: {e}"))?;
         let output_template = if let Some(ch) = chapter {
             let title = safe_filename_component(&ch.title, 100);
-            let id = request.url.split("v=").nth(1).unwrap_or("video").split('&').next().unwrap_or("video");
+            let id = youtube_id_from_url(&request.url);
             format!("{:02} - {} [{}].%(ext)s", ch.index, title, safe_filename_component(id, 20))
         } else if has_partial_range && !playlist {
             let start_label = request.start_seconds.unwrap_or(0.0) as u64;
@@ -730,6 +737,12 @@ mod tests {
         assert_eq!(chapters[0].end_seconds, 10.0);
         assert_eq!(chapters[1].end_seconds, 40.0);
         assert_eq!(chapters[1].index, 2);
+    }
+    #[test]
+    fn youtube_id_is_resolved_for_watch_short_and_shorts_urls() {
+        assert_eq!(youtube_id_from_url("https://youtube.com/watch?v=abc123&list=xyz"), "abc123");
+        assert_eq!(youtube_id_from_url("https://youtu.be/abc123?t=30"), "abc123");
+        assert_eq!(youtube_id_from_url("https://youtube.com/shorts/abc123"), "abc123");
     }
     #[test]
     fn chapter_filename_sanitizing_preserves_arabic_and_removes_windows_invalid_chars() {
