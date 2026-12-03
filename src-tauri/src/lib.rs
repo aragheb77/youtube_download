@@ -2,12 +2,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::Duration};
+use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{fs::File, io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, time::timeout};
 
 #[derive(Default)]
 pub struct DownloadState { pid: Mutex<Option<u32>>, cancelled: AtomicBool }
+
+#[derive(Default)]
+pub struct MetadataCache { entries: Mutex<HashMap<String, (Instant, Value)>> }
+
+fn cached_metadata(cache: &MetadataCache, url: &str) -> Option<Value> {
+    cache.entries.lock().ok()?.get(url.trim())
+        .filter(|(created, _)| created.elapsed() < Duration::from_secs(600))
+        .map(|(_, value)| value.clone())
+}
 
 #[derive(Serialize)]
 pub struct PlaylistItem { id: String, index: usize, title: String, duration: Option<f64>, url: String }
@@ -337,7 +346,7 @@ fn safe_filename_component(value: &str, max_chars: usize) -> String {
     let result: String = trimmed.chars().take(max_chars).collect();
     if result.is_empty() { "Chapter".to_string() } else { result }
 }
-async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Command) -> Result<(bool, Vec<String>), String> {
+async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Command, chapter_total: usize, progress_dir: PathBuf) -> Result<(bool, Vec<String>), String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("Could not start downloader: {e}"))?;
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = child.id();
@@ -375,7 +384,23 @@ async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Comm
         }
         captured
     });
-    let status = child.wait().await.map_err(|e| format!("Could not wait for yt-dlp: {e}"))?;
+    let status_result = if chapter_total > 0 {
+        let mut reported = 0usize;
+        loop {
+            tokio::select! {
+                result = child.wait() => break result,
+                _ = tokio::time::sleep(Duration::from_millis(400)) => {
+                    let completed = collect_media_files(&progress_dir).map(|files| files.len()).unwrap_or(0).min(chapter_total);
+                    if completed > reported {
+                        reported = completed;
+                        let percent = (completed as f64 * 100.0 / chapter_total as f64).min(99.0);
+                        let _ = app.emit("download-progress", json!({"percent":percent,"progressKnown":false,"speed":"","eta":"","downloadedBytes":0,"completedChapters":completed,"totalChapters":chapter_total,"stage":format!("{} / {} chapters downloaded; next chapter in progress",completed,chapter_total)}));
+                    }
+                }
+            }
+        }
+    } else { child.wait().await };
+    let status = status_result.map_err(|e| format!("Could not wait for yt-dlp: {e}"))?;
     let _ = out_task.await; let error_lines = err_task.await.unwrap_or_default();
     *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
     Ok((status.success(), error_lines))
@@ -471,10 +496,11 @@ fn estimate_sizes(info: &Value, entries: &[Value]) -> Value {
     Value::Object(sizes)
 }
 #[tauri::command]
-async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewResult, String> {
+async fn preview(app: AppHandle, cache: State<'_, MetadataCache>, url: String, mode: String) -> Result<PreviewResult, String> {
     validate_url(&url)?;
     let want_list = mode == "playlist";
     let meta = json_from_yt(&app, &url, want_list).await?;
+    if let Ok(mut entries) = cache.entries.lock() { entries.insert(url.trim().to_string(), (Instant::now(), meta.clone())); }
     let raw_entries = meta.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
     let is_playlist = want_list && !raw_entries.is_empty();
     let first_url = if is_playlist { video_url(&raw_entries[0]) } else { url.clone() };
@@ -520,7 +546,7 @@ fn choose_folder() -> Option<String> {
     rfd::FileDialog::new().set_title("Choose download folder").pick_folder().map(|p| p.to_string_lossy().to_string())
 }
 #[tauri::command]
-async fn download(app: AppHandle, state: State<'_, DownloadState>, request: DownloadRequest) -> Result<(), String> {
+async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<'_, MetadataCache>, request: DownloadRequest) -> Result<(), String> {
     validate_url(&request.url)?;
     let playlist = request.mode == "playlist";
     if playlist && !request.url.contains("list=") { return Err("This URL does not contain a playlist.".into()); }
@@ -533,7 +559,8 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     let has_partial_range = request.start_seconds.is_some() || request.end_seconds.is_some();
     let mut selected_chapters = Vec::<Chapter>::new();
     if has_partial_range || !request.selected_chapters.is_empty() {
-        let metadata = json_from_yt(&app, &request.url, false).await?;
+        let metadata = cached_metadata(&cache, &request.url).unwrap_or(json!({}));
+        let metadata = if metadata.as_object().is_some_and(|object| !object.is_empty()) { metadata } else { json_from_yt(&app, &request.url, false).await? };
         if !supports_partial_download(&metadata, tool_path(&app, "ffmpeg.exe").is_ok()) { return Err("Partial download is not supported for this video source.".into()); }
         let duration = metadata.get("duration").and_then(Value::as_f64);
         if has_partial_range { validate_partial_range(request.start_seconds, request.end_seconds, duration, playlist)?; }
@@ -556,17 +583,17 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     std::fs::create_dir_all(&folder).map_err(|e| format!("Cannot create download folder: {e}"))?;
     let chapters_mode = !selected_chapters.is_empty();
     let base_template = if chapters_mode {
-        "%(autonumber)02d - %(title).100B [%(id)s] - section.%(ext)s"
+        "%(autonumber)02d - %(title).100B - section.%(ext)s"
     } else if playlist && request.playlist_folder {
-        if request.numbering { "%(playlist_title)s/%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s" }
-        else { "%(playlist_title)s/%(title).150B [%(id)s].%(ext)s" }
+        if request.numbering { "%(playlist_title)s/%(playlist_index)02d - %(title).150B.%(ext)s" }
+        else { "%(playlist_title)s/%(title).150B.%(ext)s" }
     } else if playlist && request.numbering {
-        "%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s"
-    } else { "%(title).150B [%(id)s].%(ext)s" };
+        "%(playlist_index)02d - %(title).150B.%(ext)s"
+    } else { "%(title).150B.%(ext)s" };
     let output_template = if has_partial_range && !playlist && !chapters_mode {
         let start_label = request.start_seconds.unwrap_or(0.0) as u64;
         let end_label = request.end_seconds.unwrap_or(0.0) as u64;
-        format!("%(title).130B [%(id)s] - section {}-{}.%(ext)s", start_label, end_label)
+        format!("%(title).130B - section {}-{}.%(ext)s", start_label, end_label)
     } else { base_template.to_string() };
     let temp_folder = folder.join(format!(".clipnest-temp-{}", std::process::id()));
     let staged_output = temp_folder.join("output");
@@ -589,7 +616,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         cmd.arg("--playlist-items").arg(selected_indices.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
     } else { cmd.arg("--no-playlist"); }
     if chapters_mode {
-        let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":format!("Downloading {} selected chapters",selected_chapters.len())}));
+        let _ = app.emit("download-progress", json!({"percent":0.0,"progressKnown":false,"speed":"","eta":"","downloadedBytes":0,"completedChapters":0,"totalChapters":selected_chapters.len(),"stage":format!("Downloading 0 / {} selected chapters",selected_chapters.len())}));
         // One yt-dlp session downloads all requested ranges and uses autonumber
         // to create separate temporary files. This avoids re-extracting the
         // same YouTube metadata once for every chapter.
@@ -606,7 +633,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         else if playlist { format!("Downloading {} selected playlist item(s)", request.selected_playlist_items.len()) }
         else { "Downloading media".to_string() };
     let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":initial_stage}));
-    let run_result = run_ytdlp_command(&app, &state, cmd).await;
+    let run_result = run_ytdlp_command(&app, &state, cmd, selected_chapters.len(), staged_output.clone()).await;
     let (success, error_lines) = match run_result {
         Ok(result) => result,
         Err(error) => { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(error); }
@@ -626,12 +653,11 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     if chapters_mode {
         files.sort_by_key(chapter_output_number);
         if files.len() != selected_chapters.len() { return Err(format!("Requested {} chapters, but yt-dlp completed {} section files. Some selected chapters may have failed.", selected_chapters.len(), files.len())); }
-        let id = safe_filename_component(&youtube_id_from_url(&request.url), 20);
         let mut renamed = Vec::with_capacity(files.len());
         for (file, chapter) in files.iter().zip(selected_chapters.iter()) {
             let title = safe_filename_component(&chapter.title, 100);
             let ext = file.extension().and_then(|e| e.to_str()).unwrap_or(if request.quality == "MP3" { "mp3" } else { "mp4" });
-            let target = staged_output.join(format!("{:02} - {} [{}].{}", chapter.index, title, id, ext));
+            let target = staged_output.join(format!("{:02} - {}.{}", chapter.index, title, ext));
             let target = unique_output_path(target);
             std::fs::rename(file, &target).map_err(|e| format!("Could not rename chapter {} output: {e}", chapter.index))?;
             renamed.push(target);
@@ -639,7 +665,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         files = renamed;
     }
     let expected_range = request.start_seconds.zip(request.end_seconds).map(|(start, end)| end - start);
-    let _ = app.emit("download-progress", json!({"percent":96.0,"speed":"","eta":"","downloadedBytes":0,"stage":"Validating downloaded media"}));
+    let _ = app.emit("download-progress", json!({"percent":96.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"completedChapters":selected_chapters.len(),"totalChapters":selected_chapters.len(),"stage":"Validating downloaded media"}));
     for (i, file) in files.iter().enumerate() {
         let expected_duration = if chapters_mode { selected_chapters.get(i).map(|ch| ch.end_seconds - ch.start_seconds) } else { expected_range };
         if let Err(error) = validate_downloaded_media(file, &ffprobe, request.quality == "MP3", expected_duration).await {
@@ -666,7 +692,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         finalized_files.push(destination);
     }
     let _ = tokio::fs::remove_dir_all(&temp_folder).await;
-    let _ = app.emit("download-progress", json!({"percent":100.0,"speed":"","eta":"","downloadedBytes":0,"stage":"Download complete"}));
+    let _ = app.emit("download-progress", json!({"percent":100.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"completedChapters":selected_chapters.len(),"totalChapters":selected_chapters.len(),"stage":"Download complete"}));
     let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": finalized_files.len()}));
     Ok(())
 }
@@ -779,7 +805,7 @@ fn reveal_path(path: String) -> Result<(), String> {
     Ok(())
 }
 pub fn run() {
-    tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).manage(DownloadState::default())
+    tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).manage(DownloadState::default()).manage(MetadataCache::default())
         .invoke_handler(tauri::generate_handler![preview, download, cancel_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
         .run(tauri::generate_context!()).expect("error while running ClipNest");
 }
