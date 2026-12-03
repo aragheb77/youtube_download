@@ -566,7 +566,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     let output_template = if has_partial_range && !playlist && !chapters_mode {
         let start_label = request.start_seconds.unwrap_or(0.0) as u64;
         let end_label = request.end_seconds.unwrap_or(0.0) as u64;
-        format!("%(title).130B [%(id)s] - section {}-{}%(ext)s", start_label, end_label)
+        format!("%(title).130B [%(id)s] - section {}-{}.%(ext)s", start_label, end_label)
     } else { base_template.to_string() };
     let temp_folder = folder.join(format!(".clipnest-temp-{}", std::process::id()));
     let staged_output = temp_folder.join("output");
