@@ -59,7 +59,7 @@ export default function App() {
     return ()=>{live=false;window.clearTimeout(timer);};
   },[url,mode,validUrl,toolsReady]);
   const playlistItems=useMemo(()=>preview?.entries||[],[preview]);
-  function changeUrl(value:string){if(value!==url){setDownloadSuccess(false);setQuality("");setPartialEnabled(false);setPartialStart("00:00:00");setPartialEnd("");setSectionMode("range");setSelectedChapters([]);setSelectedPlaylistItems([]);setPlaylistFolder(true);setNumbering(true);setFolder(defaultFolder);}setUrl(value);}
+  function changeUrl(value:string){if(value!==url){setDownloadSuccess(false);setCompleted(false);setProgress(0);setSpeed("");setEta("");setDownloadedBytes(0);setQuality("");setPartialEnabled(false);setPartialStart("00:00:00");setPartialEnd("");setSectionMode("range");setSelectedChapters([]);setSelectedPlaylistItems([]);setPlaylistFolder(true);setNumbering(true);setFolder(defaultFolder);}setUrl(value);}
   async function paste(){try{const value=await readText();if(value)changeUrl(value.trim());}catch{setPreviewError("Clipboard access was blocked. Paste with Ctrl+V.");}}
   async function pickFolder(){try{const value=await invoke<string|null>("choose_folder");if(value)setFolder(value);}catch(e){setPreviewError(String(e));}}
   async function installTools(force=false){
