@@ -104,11 +104,9 @@ function Install-ToolSet {
 try {
   $allReady = (Test-Tool "yt-dlp.exe" "--version") -and (Test-Tool "deno.exe" "--version") -and (Test-Tool "ffmpeg.exe" "-version") -and (Test-Tool "ffprobe.exe" "-version")
   if ($allReady) {
-    Write-Host "All required tools are already installed and working." -ForegroundColor Green
-    $message = "ClipNest download tools are already installed and working." + $nl + $nl + "Yes: Download and reinstall all tools" + $nl + "No: Keep existing tools and continue"
-    if ($nonInteractive) { exit 0 }
-    $choice = [System.Windows.Forms.MessageBox]::Show($message,"ClipNest - Download engine",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question)
-    if ($choice -eq [System.Windows.Forms.DialogResult]::No) { exit 0 }
+    Write-Host "All required tools are already installed and working. Skipping tool reinstall during app setup/upgrade." -ForegroundColor Green
+    Write-Host "Use ClipNest Settings > Reinstall Download Tools to intentionally repair or update them."
+    exit 0
   }
   while ($true) {
     try {
