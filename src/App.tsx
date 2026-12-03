@@ -54,7 +54,7 @@ export default function App() {
     if(!validUrl){setPreview(null);setPreviewError("");setPreviewBusy(false);return;}
     setPreview(null);setPreviewBusy(true);setPreviewError("");
     let live=true; const timer=window.setTimeout(()=>{
-      invoke<Preview>("preview",{url:value,mode}).then(data=>{if(live){setPreview(data);setPartialEnabled(false);setPartialStart("00:00:00");setPartialEnd(data.duration?timeValue(data.duration):"");setSectionMode("range");setSelectedChapters(data.chapters?.map(c=>c.index)||[]);setSelectedPlaylistItems(data.entries?.map(i=>i.index)||[]);setFolder(defaultFolder);setPreviewBusy(false);}}).catch(err=>{if(live){setPreviewError(String(err));setPreviewBusy(false);}});
+      invoke<Preview>("preview",{url:value,mode}).then(data=>{if(live){setPreview(data);setPartialEnabled(false);setPartialStart("00:00:00");setPartialEnd(data.duration?timeValue(data.duration):"");setSectionMode("range");setSelectedChapters(data.chapters?.map(c=>c.index)||[]);setSelectedPlaylistItems(data.entries?.map(i=>i.index)||[]);setPreviewBusy(false);}}).catch(err=>{if(live){setPreviewError(String(err));setPreviewBusy(false);}});
     },450);
     return ()=>{live=false;window.clearTimeout(timer);};
   },[url,mode,validUrl,toolsReady]);
