@@ -572,7 +572,10 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         cmd.arg("--js-runtimes").arg(format!("deno:{}", deno)).arg("--remote-components").arg("ejs:github");
         if playlist {
             cmd.args(["--yes-playlist", "--ignore-errors"]);
-            cmd.arg("--playlist-items").arg(request.selected_playlist_items.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+            let mut selected_indices = request.selected_playlist_items.clone();
+            selected_indices.sort_unstable();
+            selected_indices.dedup();
+            cmd.arg("--playlist-items").arg(selected_indices.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
         } else { cmd.arg("--no-playlist"); }
         if let Some(ch) = chapter { cmd.arg("--download-sections").arg(format!("*{:.3}-{:.3}", ch.start_seconds, ch.end_seconds)); }
         else if let (Some(start), Some(end)) = (request.start_seconds, request.end_seconds) { cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}")); }
@@ -590,7 +593,9 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
             return Err(if detail.is_empty() { "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string() } else { format!("yt-dlp failed:\n{}", detail) });
         }
         if files.is_empty() { return Err("yt-dlp exited successfully but did not report any completed media file. Nothing was marked as downloaded.".into()); }
-        for file in &files { validate_downloaded_media(file, &ffprobe, request.quality == "MP3").await.map_err(|e| format!("Media validation failed for {}: {e}", file.display()))?; }
+        let expected_duration = chapter.map(|ch| ch.end_seconds - ch.start_seconds)
+            .or_else(|| request.start_seconds.zip(request.end_seconds).map(|(start, end)| end - start));
+        for file in &files { validate_downloaded_media(file, &ffprobe, request.quality == "MP3", expected_duration).await.map_err(|e| format!("Media validation failed for {}: {e}", file.display()))?; }
         if !selected_chapters.is_empty() {
             let percent = (job_index + 1) as f64 * 100.0 / selected_chapters.len() as f64;
             let _ = app.emit("download-progress", json!({"percent":percent,"speed":"","eta":"","downloadedBytes":0,"stage":format!("Completed chapter {} of {}",job_index+1,selected_chapters.len())}));
@@ -601,7 +606,10 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": completed_files.len()}));
     Ok(())
 }
-async fn validate_downloaded_media(path: &PathBuf, ffprobe: &PathBuf, require_audio: bool) -> Result<(), String> {
+fn duration_is_close(actual: f64, expected: f64) -> bool {
+    actual.is_finite() && actual > 0.0 && expected.is_finite() && expected > 0.0 && (actual - expected).abs() <= 4.0
+}
+async fn validate_downloaded_media(path: &PathBuf, ffprobe: &PathBuf, require_audio: bool, expected_duration: Option<f64>) -> Result<(), String> {
     let metadata = tokio::fs::metadata(path).await
         .map_err(|e| format!("yt-dlp reported a completed file, but it cannot be inspected: {e}"))?;
     if metadata.len() < 1024 {
@@ -609,7 +617,7 @@ async fn validate_downloaded_media(path: &PathBuf, ffprobe: &PathBuf, require_au
     }
     let mut cmd = Command::new(ffprobe);
     hide_console(&mut cmd);
-    let output = cmd.args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"])
+    let output = cmd.args(["-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "default=noprint_wrappers=1:nokey=1"])
         .arg(path).output().await.map_err(|e| format!("Could not validate the downloaded media with FFprobe: {e}"))?;
     if !output.status.success() {
         return Err("FFprobe could not read the downloaded file. It may be incomplete or corrupted.".into());
@@ -617,6 +625,11 @@ async fn validate_downloaded_media(path: &PathBuf, ffprobe: &PathBuf, require_au
     let streams = String::from_utf8_lossy(&output.stdout);
     let has_video = streams.lines().any(|line| line.trim() == "video");
     let has_audio = streams.lines().any(|line| line.trim() == "audio");
+    if let Some(expected) = expected_duration {
+        let actual = streams.lines().filter_map(|line| line.trim().parse::<f64>().ok()).find(|d| d.is_finite());
+        let Some(actual) = actual else { return Err("FFprobe could not read the output duration for the requested section.".into()); };
+        if !duration_is_close(actual, expected) { return Err(format!("The output duration ({actual:.2}s) does not match the requested section ({expected:.2}s); the section may be incomplete or inaccurately cut.")); }
+    }
     let valid_streams = if require_audio { has_audio } else { has_video && has_audio };
     if !valid_streams {
         return Err(if require_audio {
@@ -699,6 +712,12 @@ mod tests {
         assert_eq!(tokio::fs::read(&destination).await.unwrap().as_slice(), b"verified");
         assert!(!tokio::fs::try_exists(&root.join("tool.exe.backup")).await.unwrap());
         let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+    #[test]
+    fn section_duration_validation_rejects_full_source_and_empty_outputs() {
+        assert!(duration_is_close(301.5, 300.0));
+        assert!(!duration_is_close(3600.0, 300.0));
+        assert!(!duration_is_close(0.0, 300.0));
     }
     #[test]
     fn chapter_metadata_uses_next_start_and_duration_for_missing_end_times() {
