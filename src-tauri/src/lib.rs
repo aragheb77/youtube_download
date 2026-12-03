@@ -558,11 +558,11 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         let output_template = if let Some(ch) = chapter {
             let title = safe_filename_component(&ch.title, 100);
             let id = request.url.split("v=").nth(1).unwrap_or("video").split('&').next().unwrap_or("video");
-            folder.join(format!("{:02} - {} [{}].%(ext)s", ch.index, title, safe_filename_component(id, 20))).to_string_lossy().to_string()
+            format!("{:02} - {} [{}].%(ext)s", ch.index, title, safe_filename_component(id, 20))
         } else if has_partial_range && !playlist {
             let start_label = request.start_seconds.unwrap_or(0.0) as u64;
             let end_label = request.end_seconds.unwrap_or(0.0) as u64;
-            folder.join(format!("%(title).130B [%(id)s] - section {}-{}%(ext)s", start_label, end_label)).to_string_lossy().to_string()
+            format!("%(title).130B [%(id)s] - section {}-{}%(ext)s", start_label, end_label)
         } else { base_template };
         let mut cmd = Command::new(&exe); hide_console(&mut cmd);
         cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
