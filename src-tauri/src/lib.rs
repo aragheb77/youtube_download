@@ -409,6 +409,9 @@ async fn json_from_yt(app: &AppHandle, url: &str, playlist: bool) -> Result<Valu
         .ok_or_else(|| String::from_utf8_lossy(&output.stderr).trim().to_string())?;
     serde_json::from_str(line).map_err(|e| format!("Invalid metadata response: {e}"))
 }
+fn playlist_index(entry: &Value, fallback: usize) -> usize {
+    entry.get("playlist_index").and_then(Value::as_u64).map(|v| v as usize).filter(|v| *v > 0).unwrap_or(fallback)
+}
 fn video_url(entry: &Value) -> String {
     for key in ["webpage_url", "original_url", "url"] {
         if let Some(v) = entry.get(key).and_then(Value::as_str) {
@@ -483,7 +486,7 @@ async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewRes
         let id = e.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         PlaylistItem {
             id: if id.is_empty() { format!("entry-{i}") } else { id.clone() },
-            index: e.get("playlist_index").and_then(Value::as_u64).map(|v| v as usize).unwrap_or(i + 1),
+            index: playlist_index(e, i + 1),
             title: e.get("title").and_then(Value::as_str).unwrap_or("Untitled video").to_string(),
             duration: e.get("duration").and_then(Value::as_f64),
             url: video_url(e),
@@ -597,7 +600,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     if request.quality == "MP3" { cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]); }
     else { cmd.args(["-f", video_format_selector(&request.quality)]); }
     cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s");
-    cmd.arg("--print").arg("after_move:__CLIPNEST_FILE__%(filepath)s").arg(&request.url);
+    cmd.arg(&request.url);
     let initial_stage = if chapters_mode { format!("Downloading {} selected chapter(s); section progress may be limited by YouTube", selected_chapters.len()) }
         else if has_partial_range { "Downloading selected time range; section progress may be limited by YouTube".to_string() }
         else if playlist { format!("Downloading {} selected playlist item(s)", request.selected_playlist_items.len()) }
@@ -903,6 +906,12 @@ mod tests {
         assert_eq!(video_format_selector("720p"), "bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best");
         assert_eq!(video_format_selector("Best"), "bestvideo+bestaudio/best");
         assert!(!video_format_selector("1080p").contains("bv*"));
+    }
+    #[test]
+    fn playlist_indices_are_one_based_and_fallback_without_skipping_first_item() {
+        assert_eq!(playlist_index(&json!({"playlist_index":1}), 1), 1);
+        assert_eq!(playlist_index(&json!({"playlist_index":2}), 2), 2);
+        assert_eq!(playlist_index(&json!({}), 1), 1);
     }
     #[test]
     fn flat_playlist_ids_resolve_to_watch_urls() {
