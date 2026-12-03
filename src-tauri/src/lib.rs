@@ -396,7 +396,8 @@ async fn json_from_yt(app: &AppHandle, url: &str, playlist: bool) -> Result<Valu
     let exe = tool_path(app, "yt-dlp.exe")?;
     let mut cmd = Command::new(exe);
     hide_console(&mut cmd);
-    cmd.args(["--dump-single-json", "--skip-download", "--no-warnings", "--no-progress", "--ignore-errors"]);
+    cmd.args(["--dump-single-json", "--skip-download", "--no-warnings", "--no-progress", "--ignore-errors", "--encoding", "UTF-8"]);
+    cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
     let deno = tool_path(app, "deno.exe")?;
     cmd.arg("--js-runtimes").arg(format!("deno:{}", deno.display()));
     cmd.arg("--remote-components").arg("ejs:github");
