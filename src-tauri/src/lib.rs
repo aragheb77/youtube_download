@@ -10,12 +10,16 @@ use tokio::{fs::File, io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::
 pub struct DownloadState { pid: Mutex<Option<u32>>, cancelled: AtomicBool }
 
 #[derive(Serialize)]
-pub struct PlaylistItem { id: String, title: String, duration: Option<f64>, url: String }
+pub struct PlaylistItem { id: String, index: usize, title: String, duration: Option<f64>, url: String }
+#[derive(Serialize, Clone)]
+pub struct Chapter { index: usize, title: String, start_seconds: f64, end_seconds: f64 }
+#[derive(Deserialize, Clone)]
+pub struct ChapterSelection { index: usize, title: String, start_seconds: f64, end_seconds: f64 }
 #[derive(Serialize)]
 pub struct PreviewResult {
     title: String, channel: String, duration: Option<f64>, thumbnail: Option<String>,
     is_playlist: bool, playlist_title: Option<String>, playlist_count: usize,
-    entries: Vec<PlaylistItem>, sizes: Value, video_url: String,
+    entries: Vec<PlaylistItem>, chapters: Vec<Chapter>, sizes: Value, video_url: String,
     partial_download_supported: bool,
 }
 #[derive(Deserialize)]
@@ -24,6 +28,8 @@ pub struct DownloadRequest {
     url: String, mode: String, quality: String, folder: String,
     playlist_folder: bool, numbering: bool,
     start_seconds: Option<f64>, end_seconds: Option<f64>,
+    #[serde(default)] selected_playlist_items: Vec<usize>,
+    #[serde(default)] selected_chapters: Vec<ChapterSelection>,
 }
 
 #[cfg(windows)]
@@ -306,6 +312,72 @@ fn supports_partial_download(video: &Value, ffmpeg_available: bool) -> bool {
             url_ok && has_media && matches!(protocol, "http" | "https")
         }))
 }
+fn chapters_from_metadata(info: &Value) -> Vec<Chapter> {
+    let raw = info.get("chapters").and_then(Value::as_array).cloned().unwrap_or_default();
+    let duration = info.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+    raw.iter().enumerate().filter_map(|(i, chapter)| {
+        let start = chapter.get("start_time").and_then(Value::as_f64)?;
+        let end = chapter.get("end_time").and_then(Value::as_f64)
+            .or_else(|| raw.get(i + 1).and_then(|next| next.get("start_time")).and_then(Value::as_f64))
+            .unwrap_or(duration);
+        if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start { return None; }
+        Some(Chapter { index: i + 1, title: chapter.get("title").and_then(Value::as_str).unwrap_or("Chapter").to_string(), start_seconds: start, end_seconds: end })
+    }).collect()
+}
+fn safe_filename_component(value: &str, max_chars: usize) -> String {
+    let cleaned: String = value.chars().map(|ch| if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '-' } else { ch }).collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    let result: String = trimmed.chars().take(max_chars).collect();
+    if result.is_empty() { "Chapter".to_string() } else { result }
+}
+async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Command) -> Result<(bool, Vec<PathBuf>, Vec<String>), String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut child = cmd.spawn().map_err(|e| format!("Could not start downloader: {e}"))?;
+    *state.pid.lock().map_err(|_| "Process state is unavailable.")? = child.id();
+    let stdout = child.stdout.take().ok_or("Missing process stdout")?;
+    let stderr = child.stderr.take().ok_or("Missing process stderr")?;
+    let app_out = app.clone();
+    let completed_files = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let files_for_reader = completed_files.clone();
+    let out_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout); let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\n', &mut buffer).await {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buffer).trim_end_matches(|ch| ch == '\r' || ch == '\n').to_string();
+                    if let Some(path) = line.strip_prefix("__CLIPNEST_FILE__") {
+                        if let Ok(mut files) = files_for_reader.lock() { files.push(PathBuf::from(path.trim())); }
+                    } else { emit_output(&app_out, &line); }
+                }
+                Err(error) => { let _ = app_out.emit("download-log", format!("stdout reader error: {error}")); break; }
+            }
+        }
+    });
+    let app_err = app.clone();
+    let err_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr); let mut captured = Vec::new(); let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\n', &mut buffer).await {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buffer).trim_end().to_string();
+                    if !line.trim().is_empty() { if captured.len() >= 100 { captured.remove(0); } captured.push(line.clone()); }
+                    emit_output(&app_err, &line);
+                }
+                Err(error) => { captured.push(format!("stderr read error: {error}")); break; }
+            }
+        }
+        captured
+    });
+    let status = child.wait().await.map_err(|e| format!("Could not wait for yt-dlp: {e}"))?;
+    let _ = out_task.await; let error_lines = err_task.await.unwrap_or_default();
+    *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
+    let files = completed_files.lock().map_err(|_| "Downloaded file list is unavailable.")?.clone();
+    Ok((status.success(), files, error_lines))
+}
 fn validate_url(url: &str) -> Result<(), String> {
     let u = url.trim().to_lowercase();
     if (u.starts_with("https://www.youtube.com/") || u.starts_with("https://youtube.com/")
@@ -323,8 +395,8 @@ async fn json_from_yt(app: &AppHandle, url: &str, playlist: bool) -> Result<Valu
     cmd.arg("--remote-components").arg("ejs:github");
     if playlist { cmd.arg("--flat-playlist"); } else { cmd.arg("--no-playlist"); }
     cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let output = timeout(Duration::from_secs(75), cmd.output()).await
-        .map_err(|_| "Preview timed out. Try again or check the URL.".to_string())?
+    let output = timeout(Duration::from_secs(180), cmd.output()).await
+        .map_err(|_| "Preview timed out after 3 minutes. The playlist or video metadata server may be responding slowly; try again.".to_string())?
         .map_err(|e| format!("Could not start yt-dlp: {e}"))?;
     if !output.status.success() && output.stdout.is_empty() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
@@ -401,16 +473,20 @@ async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewRes
     let is_playlist = want_list && !raw_entries.is_empty();
     let first_url = if is_playlist { video_url(&raw_entries[0]) } else { url.clone() };
     if first_url.is_empty() { return Err("Playlist has no playable first video.".into()); }
-    let video = if is_playlist { json_from_yt(&app, &first_url, false).await? } else { meta.clone() };
+    // Flat playlist entries are enough to render a first-item preview.
+    // Avoid a second extractor pass, which can cause unnecessary timeouts on long playlists.
+    let video = if is_playlist { raw_entries[0].clone() } else { meta.clone() };
     let entries: Vec<PlaylistItem> = raw_entries.iter().enumerate().map(|(i,e)| {
         let id = e.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         PlaylistItem {
             id: if id.is_empty() { format!("entry-{i}") } else { id.clone() },
+            index: e.get("playlist_index").and_then(Value::as_u64).map(|v| v as usize).unwrap_or(i + 1),
             title: e.get("title").and_then(Value::as_str).unwrap_or("Untitled video").to_string(),
             duration: e.get("duration").and_then(Value::as_f64),
             url: video_url(e),
         }
     }).collect();
+    let chapters = if is_playlist { Vec::new() } else { chapters_from_metadata(&video) };
     let sizes = estimate_sizes(&video, if want_list { &raw_entries } else { &[] });
     // Keep partial download conservative and share the same capability rule
     // with the command handler so the UI cannot bypass backend validation.
@@ -422,7 +498,7 @@ async fn preview(app: AppHandle, url: String, mode: String) -> Result<PreviewRes
         duration: video.get("duration").and_then(Value::as_f64),
         thumbnail: video.get("thumbnail").and_then(Value::as_str).map(str::to_string),
         is_playlist, playlist_title: meta.get("title").and_then(Value::as_str).map(str::to_string),
-        playlist_count: raw_entries.len(), entries, sizes, video_url: first_url,
+        playlist_count: raw_entries.len(), entries, chapters, sizes, video_url: first_url,
         partial_download_supported,
     })
 }
@@ -442,142 +518,88 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     validate_url(&request.url)?;
     let playlist = request.mode == "playlist";
     if playlist && !request.url.contains("list=") { return Err("This URL does not contain a playlist.".into()); }
+    if playlist && request.selected_playlist_items.is_empty() { return Err("Select at least one playlist item to download.".into()); }
+    if !playlist && !request.selected_playlist_items.is_empty() { return Err("Playlist selections are not valid for a single video.".into()); }
+    if !request.selected_chapters.is_empty() && (playlist || request.start_seconds.is_some() || request.end_seconds.is_some()) {
+        return Err("Choose either playlist items, chapter downloads, or one custom time range—not multiple modes at once.".into());
+    }
     let has_partial_range = request.start_seconds.is_some() || request.end_seconds.is_some();
-    if has_partial_range {
-        // Re-fetch authoritative metadata here: frontend validation is only a
-        // usability aid and must never be trusted as the duration boundary.
+    let mut selected_chapters = Vec::<Chapter>::new();
+    if has_partial_range || !request.selected_chapters.is_empty() {
         let metadata = json_from_yt(&app, &request.url, false).await?;
-        if !supports_partial_download(&metadata, tool_path(&app, "ffmpeg.exe").is_ok()) {
-            return Err("Partial download is not supported for this video source.".into());
+        if !supports_partial_download(&metadata, tool_path(&app, "ffmpeg.exe").is_ok()) { return Err("Partial download is not supported for this video source.".into()); }
+        let duration = metadata.get("duration").and_then(Value::as_f64);
+        if has_partial_range { validate_partial_range(request.start_seconds, request.end_seconds, duration, playlist)?; }
+        else {
+            let available = chapters_from_metadata(&metadata);
+            if available.is_empty() { return Err("This video does not expose chapter metadata. Use the custom start/end range instead.".into()); }
+            for wanted in &request.selected_chapters {
+                let chapter = available.iter().find(|c| c.index == wanted.index).ok_or_else(|| format!("Chapter {} is not present in the source video.", wanted.index))?;
+                selected_chapters.push(chapter.clone());
+            }
+            if selected_chapters.is_empty() { return Err("Select at least one chapter to download.".into()); }
         }
-        validate_partial_range(
-            request.start_seconds,
-            request.end_seconds,
-            metadata.get("duration").and_then(Value::as_f64),
-            playlist,
-        )?;
     }
     state.cancelled.store(false, Ordering::SeqCst);
-    let exe = tool_path(&app, "yt-dlp.exe")?;
-    let ffmpeg = tool_path(&app, "ffmpeg.exe")?;
+    let exe = tool_path(&app, "yt-dlp.exe")?; let ffmpeg = tool_path(&app, "ffmpeg.exe")?; let ffprobe = tool_path(&app, "ffprobe.exe")?;
     let folder = PathBuf::from(&request.folder);
     std::fs::create_dir_all(&folder).map_err(|e| format!("Cannot create download folder: {e}"))?;
-    // Keep yt-dlp's in-progress fragments in a per-download temp directory.
-    // A 403 or interrupted stream must never leave a misleading broken MP4
-    // beside completed downloads.
-    let temp_folder = folder.join(format!(".clipnest-temp-{}", std::process::id()));
-    tokio::fs::create_dir_all(&temp_folder).await.map_err(|e| format!("Cannot create temporary download folder: {e}"))?;
-    let template = if playlist && request.playlist_folder {
-        if request.numbering { "%(playlist_title)s/%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s" }
-        else { "%(playlist_title)s/%(title).150B [%(id)s].%(ext)s" }
-    } else if playlist && request.numbering {
-        "%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s"
-    } else { "%(title).150B [%(id)s].%(ext)s" };
-    let mut cmd = Command::new(exe);
-    hide_console(&mut cmd);
-    cmd.args(["--newline", "--no-color", "--windows-filenames", "--continue", "--retries", "3",
-        "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
-        .arg(ffmpeg.parent().unwrap_or(&ffmpeg))
-        .arg("--output").arg(template).arg("--paths").arg(&folder)
-        .arg("--paths").arg(format!("temp:{}", temp_folder.display()));
+    let base_template = if playlist && request.playlist_folder {
+        if request.numbering { "%(playlist_title)s/%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s" } else { "%(playlist_title)s/%(title).150B [%(id)s].%(ext)s" }
+    } else if playlist && request.numbering { "%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s" }
+    else { "%(title).150B [%(id)s].%(ext)s" };
     let deno = tool_path(&app, "deno.exe")?;
-    cmd.arg("--js-runtimes").arg(format!("deno:{}", deno.display()));
-    cmd.arg("--remote-components").arg("ejs:github");
-    if playlist { cmd.args(["--yes-playlist", "--ignore-errors"]); } else { cmd.arg("--no-playlist"); }
-    if let (Some(start), Some(end)) = (request.start_seconds, request.end_seconds) {
-        cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}"));
-    }
-    if request.quality == "MP3" {
-        cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]);
-    } else {
-        cmd.args(["-f", video_format_selector(&request.quality)]);
-    }
-    cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s");
-    cmd.arg("--print").arg("after_move:__CLIPNEST_FILE__%(filepath)s");
-    cmd.arg(&request.url).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| format!("Could not start downloader: {e}"))?;
-    let pid = child.id();
-    *state.pid.lock().map_err(|_| "Process state is unavailable.")? = pid;
-    let stdout = child.stdout.take().ok_or("Missing process stdout")?;
-    let stderr = child.stderr.take().ok_or("Missing process stderr")?;
-    let app_out = app.clone();
-    let completed_files = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
-    let files_for_reader = completed_files.clone();
-    // Decode yt-dlp output lossily so Windows code-page text cannot close
-    // stdout early. Capture final paths for post-download FFprobe validation.
-    let out_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(stdout);
-        let mut buffer = Vec::new();
-        loop {
-            buffer.clear();
-            match reader.read_until(b'\n', &mut buffer).await {
-                Ok(0) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buffer);
-                    let line = line.trim_end_matches(|ch| ch == '\r' || ch == '\n');
-                    if let Some(path) = line.strip_prefix("__CLIPNEST_FILE__") {
-                        if let Ok(mut files) = files_for_reader.lock() {
-                            files.push(PathBuf::from(path.trim()));
-                        }
-                    } else {
-                        emit_output(&app_out, line);
-                    }
-                }
-                Err(error) => {
-                    let _ = app_out.emit("download-log", format!("stdout reader error: {error}"));
-                    break;
-                }
-            }
+    let jobs: Vec<Option<Chapter>> = if selected_chapters.is_empty() { vec![None] } else { selected_chapters.iter().cloned().map(Some).collect() };
+    let mut completed_files = Vec::<PathBuf>::new();
+    for (job_index, chapter) in jobs.iter().enumerate() {
+        if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
+        let temp_folder = folder.join(format!(".clipnest-temp-{}-{}", std::process::id(), job_index + 1));
+        tokio::fs::create_dir_all(&temp_folder).await.map_err(|e| format!("Cannot create temporary download folder: {e}"))?;
+        let output_template = if let Some(ch) = chapter {
+            let title = safe_filename_component(&ch.title, 100);
+            let id = request.url.split("v=").nth(1).unwrap_or("video").split('&').next().unwrap_or("video");
+            folder.join(format!("{:02} - {} [{}].%(ext)s", ch.index, title, safe_filename_component(id, 20))).to_string_lossy().to_string()
+        } else if has_partial_range && !playlist {
+            let start_label = request.start_seconds.unwrap_or(0.0) as u64;
+            let end_label = request.end_seconds.unwrap_or(0.0) as u64;
+            folder.join(format!("%(title).130B [%(id)s] - section {}-{}%(ext)s", start_label, end_label)).to_string_lossy().to_string()
+        } else { base_template };
+        let mut cmd = Command::new(&exe); hide_console(&mut cmd);
+        cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
+            .arg(ffmpeg.parent().unwrap_or(&ffmpeg)).arg("--output").arg(output_template).arg("--paths").arg(&folder)
+            .arg("--paths").arg(format!("temp:{}", temp_folder.display()));
+        cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+        cmd.arg("--js-runtimes").arg(format!("deno:{}", deno)).arg("--remote-components").arg("ejs:github");
+        if playlist {
+            cmd.args(["--yes-playlist", "--ignore-errors"]);
+            cmd.arg("--playlist-items").arg(request.selected_playlist_items.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+        } else { cmd.arg("--no-playlist"); }
+        if let Some(ch) = chapter { cmd.arg("--download-sections").arg(format!("*{:.3}-{:.3}", ch.start_seconds, ch.end_seconds)); }
+        else if let (Some(start), Some(end)) = (request.start_seconds, request.end_seconds) { cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}")); }
+        if request.quality == "MP3" { cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]); }
+        else { cmd.args(["-f", video_format_selector(&request.quality)]); }
+        cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s");
+        cmd.arg("--print").arg("after_move:__CLIPNEST_FILE__%(filepath)s").arg(&request.url);
+        if let Some(ch) = chapter { let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":format!("Chapter {} of {}",ch.index,selected_chapters.len())})); }
+        let (success, files, error_lines) = run_ytdlp_command(&app, &state, cmd).await?;
+        let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+        if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
+        if !success {
+            let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+            if detail.contains("HTTP Error 403: Forbidden") { return Err(format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry.\n{}", detail)); }
+            return Err(if detail.is_empty() { "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string() } else { format!("yt-dlp failed:\n{}", detail) });
         }
-    });
-    let app_err = app.clone();
-    let err_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr);
-        let mut captured = Vec::new();
-        let mut buffer = Vec::new();
-        loop {
-            buffer.clear();
-            match reader.read_until(b'\n', &mut buffer).await {
-                Ok(0) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buffer).trim_end().to_string();
-                    if !line.trim().is_empty() {
-                        if captured.len() >= 100 { captured.remove(0); }
-                        captured.push(line.clone());
-                    }
-                    emit_output(&app_err, &line);
-                }
-                Err(e) => { captured.push(format!("stderr read error: {e}")); break; }
-            }
+        if files.is_empty() { return Err("yt-dlp exited successfully but did not report any completed media file. Nothing was marked as downloaded.".into()); }
+        for file in &files { validate_downloaded_media(file, &ffprobe, request.quality == "MP3").await.map_err(|e| format!("Media validation failed for {}: {e}", file.display()))?; }
+        if !selected_chapters.is_empty() {
+            let percent = (job_index + 1) as f64 * 100.0 / selected_chapters.len() as f64;
+            let _ = app.emit("download-progress", json!({"percent":percent,"speed":"","eta":"","downloadedBytes":0,"stage":format!("Completed chapter {} of {}",job_index+1,selected_chapters.len())}));
         }
-        captured
-    });
-    let status = child.wait().await.map_err(|e| format!("Could not wait for yt-dlp: {e}"))?;
-    let _ = out_task.await;
-    let error_lines = err_task.await.unwrap_or_default();
-    *state.pid.lock().map_err(|_| "Process state is unavailable.")? = None;
-    let _ = tokio::fs::remove_dir_all(&temp_folder).await;
-    if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
-    if status.success() {
-        let files = completed_files.lock().map_err(|_| "Downloaded file list is unavailable.")?.clone();
-        if files.is_empty() {
-            return Err("yt-dlp exited successfully but did not report any completed media file. Nothing was marked as downloaded.".into());
-        }
-        let ffprobe = tool_path(&app, "ffprobe.exe")?;
-        for file in &files {
-            validate_downloaded_media(file, &ffprobe, request.quality == "MP3").await
-                .map_err(|e| format!("Media validation failed for {}: {e}", file.display()))?;
-        }
-        let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy()}));
-        Ok(())
+        completed_files.extend(files);
     }
-    else {
-        let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        if detail.contains("HTTP Error 403: Forbidden") {
-            Err(format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry; if it persists, the video or your network/IP may require a different YouTube session. Incomplete download fragments were cleaned up.\n{}", detail))
-        } else if detail.is_empty() { Err(format!("yt-dlp failed (exit code {:?}). Check your connection, video availability, or yt-dlp version. Incomplete download fragments were cleaned up.", status.code())) }
-        else { Err(format!("yt-dlp failed (exit code {:?}):\n{}\nIncomplete download fragments were cleaned up.", status.code(), detail)) }
-    }
+    if completed_files.is_empty() { return Err("No media files were completed.".into()); }
+    let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": completed_files.len()}));
+    Ok(())
 }
 async fn validate_downloaded_media(path: &PathBuf, ffprobe: &PathBuf, require_audio: bool) -> Result<(), String> {
     let metadata = tokio::fs::metadata(path).await
@@ -613,7 +635,8 @@ fn emit_output(app: &AppHandle, line: &str) {
         let p: Vec<&str> = data.split('|').collect();
         let _ = app.emit("download-progress", json!({
             "percent": p.first().unwrap_or(&"0%").trim().trim_end_matches('%').parse::<f64>().unwrap_or(0.0),
-            "speed": p.get(1).unwrap_or(&"").trim(), "eta": p.get(2).unwrap_or(&"").trim()
+            "speed": p.get(1).unwrap_or(&"").trim(), "eta": p.get(2).unwrap_or(&"").trim(),
+            "downloadedBytes": p.get(3).unwrap_or(&"0").trim().parse::<u64>().unwrap_or(0)
         }));
     } else if !line.trim().is_empty() { let _ = app.emit("download-log", line.to_string()); }
 }
@@ -676,6 +699,23 @@ mod tests {
         assert_eq!(tokio::fs::read(&destination).await.unwrap().as_slice(), b"verified");
         assert!(!tokio::fs::try_exists(&root.join("tool.exe.backup")).await.unwrap());
         let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+    #[test]
+    fn chapter_metadata_uses_next_start_and_duration_for_missing_end_times() {
+        let info = json!({"duration": 40, "chapters": [
+            {"start_time":0.0,"end_time":10.0,"title":"Intro"},
+            {"start_time":10.0,"title":"Chapter 2"}
+        ]});
+        let chapters = chapters_from_metadata(&info);
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].end_seconds, 10.0);
+        assert_eq!(chapters[1].end_seconds, 40.0);
+        assert_eq!(chapters[1].index, 2);
+    }
+    #[test]
+    fn chapter_filename_sanitizing_preserves_arabic_and_removes_windows_invalid_chars() {
+        assert_eq!(safe_filename_component("مقدمة: قصة/عمل", 100), "مقدمة- قصة-عمل");
+        assert_eq!(safe_filename_component("...", 100), "Chapter");
     }
     #[test]
     fn only_supported_youtube_hosts_are_accepted() {
