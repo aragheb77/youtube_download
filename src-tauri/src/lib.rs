@@ -624,7 +624,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     };
     if files.is_empty() { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err("yt-dlp exited successfully but produced no completed media file in its isolated output directory.".into()); }
     if chapters_mode {
-        files.sort_by_key(|path| path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default());
+        files.sort_by_key(chapter_output_number);
         if files.len() != selected_chapters.len() { return Err(format!("Requested {} chapters, but yt-dlp completed {} section files. Some selected chapters may have failed.", selected_chapters.len(), files.len())); }
         let id = safe_filename_component(&youtube_id_from_url(&request.url), 20);
         let mut renamed = Vec::with_capacity(files.len());
@@ -669,6 +669,12 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     let _ = app.emit("download-progress", json!({"percent":100.0,"speed":"","eta":"","downloadedBytes":0,"stage":"Download complete"}));
     let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": finalized_files.len()}));
     Ok(())
+}
+fn chapter_output_number(path: &PathBuf) -> usize {
+    path.file_name().and_then(|name| name.to_str())
+        .and_then(|name| name.split(" - ").next())
+        .and_then(|number| number.parse::<usize>().ok())
+        .unwrap_or(usize::MAX)
 }
 fn collect_media_files(root: &PathBuf) -> Result<Vec<PathBuf>, String> {
     fn visit(directory: &PathBuf, found: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -814,6 +820,14 @@ mod tests {
         assert!(duration_is_close(301.5, 300.0));
         assert!(!duration_is_close(3600.0, 300.0));
         assert!(!duration_is_close(0.0, 300.0));
+    }
+    #[test]
+    fn chapter_file_sorting_uses_numeric_prefix_for_three_digit_indices() {
+        let two = PathBuf::from("02 - Chapter.mp4");
+        let ninety_nine = PathBuf::from("99 - Chapter.mp4");
+        let one_hundred = PathBuf::from("100 - Chapter.mp4");
+        assert!(chapter_output_number(&two) < chapter_output_number(&ninety_nine));
+        assert!(chapter_output_number(&ninety_nine) < chapter_output_number(&one_hundred));
     }
     #[test]
     fn media_output_collection_finds_unicode_named_files_recursively_and_ignores_temp_data() {
