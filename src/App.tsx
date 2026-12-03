@@ -23,7 +23,7 @@ export default function App() {
   const [theme,setTheme]=useState<Theme>(()=>localStorage.getItem("clipnest-theme")==="dark"?"dark":"light");
   const [url,setUrl]=useState(""), [preview,setPreview]=useState<Preview|null>(null), [previewBusy,setPreviewBusy]=useState(false), [previewError,setPreviewError]=useState("");
   const [quality,setQuality]=useState(""), [partialEnabled,setPartialEnabled]=useState(false), [partialStart,setPartialStart]=useState("00:00:00"), [partialEnd,setPartialEnd]=useState(""), [sectionMode,setSectionMode]=useState<"range"|"chapters">("range"), [selectedChapters,setSelectedChapters]=useState<number[]>([]), [selectedPlaylistItems,setSelectedPlaylistItems]=useState<number[]>([]), [folder,setFolder]=useState(""), [defaultFolder,setDefaultFolder]=useState(""), [playlistFolder,setPlaylistFolder]=useState(true), [numbering,setNumbering]=useState(true);
-  const [busy,setBusy]=useState(false), [progress,setProgress]=useState(0), [speed,setSpeed]=useState(""), [eta,setEta]=useState(""), [downloadedBytes,setDownloadedBytes]=useState(0);
+  const [busy,setBusy]=useState(false), [progress,setProgress]=useState(0), [progressStage,setProgressStage]=useState(""), [speed,setSpeed]=useState(""), [eta,setEta]=useState(""), [downloadedBytes,setDownloadedBytes]=useState(0);
   const [toolsReady,setToolsReady]=useState<boolean|null>(null), [toolsBusy,setToolsBusy]=useState(false), [toolsProgress,setToolsProgress]=useState(0), [toolsStage,setToolsStage]=useState(""), [toolsError,setToolsError]=useState("");
   const [completed,setCompleted]=useState(false), [downloadSuccess,setDownloadSuccess]=useState(false), [completedFolder,setCompletedFolder]=useState("");
   const text=t[lang], rtl=lang==="ar";
@@ -44,7 +44,7 @@ export default function App() {
   useEffect(()=>{ invoke<string>("default_folder").then(v=>{setDefaultFolder(v);setFolder(v);}).catch(()=>{}); invoke<boolean>("tools_status").then(setToolsReady).catch(()=>setToolsReady(false)); },[]);
   useEffect(()=>{ let unlisten: (()=>void)[]=[]; let mounted=true;
     Promise.all([
-      listen<any>("download-progress",e=>{if(!mounted)return;setProgress(Math.min(100,Math.max(0,e.payload.percent||0)));setSpeed(e.payload.speed||"");setEta(e.payload.eta||"");setDownloadedBytes(e.payload.downloadedBytes||0);}),
+      listen<any>("download-progress",e=>{if(!mounted)return;setProgress(Math.min(100,Math.max(0,e.payload.percent||0)));setProgressStage(e.payload.stage||"");setSpeed(e.payload.speed||"");setEta(e.payload.eta||"");setDownloadedBytes(e.payload.downloadedBytes||0);}),
       listen<any>("tools-progress",e=>{if(mounted){setToolsProgress(Math.min(100,e.payload.percent||0));setToolsStage(e.payload.stage||text.toolProgress);}}),
       listen<boolean>("tools-installed",()=>{if(mounted){setToolsReady(true);setToolsBusy(false);setToolsProgress(100);}})
     ]).then(fn=>{unlisten=fn;});
@@ -87,7 +87,7 @@ export default function App() {
     if(partialEnabled&&(!preview?.partial_download_supported||mode!=="single"||!partialRangeValid||(sectionMode==="chapters"&&selectedChapters.length===0))){setPreviewError(lang==="ar"?"أدخل وقت بداية ونهاية صحيحين. النهاية لازم تكون بعد البداية وداخل مدة الفيديو.":"Enter a valid start and end time. End must be after start and within the video duration.");return;}
     if(mode==="playlist"&&!url.includes("list=")){setPreviewError(text.invalid);return;}
     if(!folder){await pickFolder();return;}
-    setBusy(true);setDownloadSuccess(false);setProgress(0);setSpeed("");setEta("");setDownloadedBytes(0);setPreviewError("");
+    setBusy(true);setDownloadSuccess(false);setProgress(0);setProgressStage(lang==="ar"?"جاري تجهيز التنزيل":"Preparing download");setSpeed("");setEta("");setDownloadedBytes(0);setPreviewError("");
     try{await invoke("download",{request:{url:url.trim(),mode,quality,folder,playlistFolder:mode==="playlist"&&playlistFolder,numbering:mode==="playlist"&&numbering,startSeconds:partialEnabled&&sectionMode==="range"?partialStartSeconds:null,endSeconds:partialEnabled&&sectionMode==="range"?partialEndSeconds:null,selectedPlaylistItems:mode==="playlist"?selectedPlaylistItems:[],selectedChapters:partialEnabled&&sectionMode==="chapters"?(preview?.chapters||[]).filter(c=>selectedChapters.includes(c.index)):[]}});
       setProgress(100);setDownloadSuccess(true);setCompletedFolder(folder);setCompleted(true);
     }catch(e){const message=String(e);if(message.toLowerCase().includes("cancelled")){setPreviewError("Download stopped.");}else{setPreviewError(message);}}
@@ -127,7 +127,7 @@ export default function App() {
         </div></div>
       </section>
       <section className="download-panel"><div className="download-actions"><button className="download-btn" onClick={startDownload} disabled={busy||previewBusy||toolsBusy||toolsReady!==true||!quality}><Download size={18}/>{busy?text.busy:text.start}</button>{busy&&<button className="cancel-btn" onClick={cancel}><X size={16}/>{text.cancel}</button>}<div className="ready-note"><Sparkles size={15}/>{text.ready}</div></div>
-        {(busy||progress>0)&&<div className="progress-area"><div className="progress-top"><span>{busy?text.busy:text.done}</span><strong>{Math.round(progress)}%</strong></div><div className="progress-track"><div className="progress-fill" style={{width:`${progress}%`}}/></div><div className="progress-details">{speed&&<span><Download size={13}/>{text.speed}: {speed}</span>}{eta&&<span><Clock3 size={13}/>{text.eta}: {eta}</span>}{downloadedBytes>0&&<span><Download size={13}/>{text.dataTransferred}: {fmtSize(downloadedBytes)}</span>}</div></div>}
+        {(busy||progress>0)&&<div className="progress-area"><div className="progress-top"><span>{busy?(progressStage||text.busy):text.done}</span><strong>{Math.round(progress)}%</strong></div><div className="progress-track"><div className={`progress-fill ${busy&&progress===0?"indeterminate":""}`} style={{width:`${progress}%`}}/></div><div className="progress-details">{speed&&<span><Download size={13}/>{text.speed}: {speed}</span>}{eta&&<span><Clock3 size={13}/>{text.eta}: {eta}</span>}{downloadedBytes>0&&<span><Download size={13}/>{text.dataTransferred}: {fmtSize(downloadedBytes)}</span>}</div></div>}
       </section>
     </main>
     <footer className="footer"><span>ClipNest v2.0</span><span>Built for Windows <span className="footer-sep">•</span> Private by design</span></footer>
