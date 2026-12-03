@@ -17,7 +17,7 @@ The frontend cannot execute arbitrary shell commands. It can invoke only the nar
 
 - Select **Single video** or **Playlist** before entering a URL.
 - The layout uses conditional sections, not tabs.
-- Playlist metadata is requested in flat mode to avoid resolving every playlist item before the preview appears. The first item is then resolved separately for the hero preview.
+- Playlist metadata is requested in flat mode to avoid resolving every playlist item before the preview appears. The first item is rendered from the same flat metadata response, avoiding a redundant extractor pass and reducing long-playlist timeout risk.
 - Playlist items and total sizes are shown as approximate estimates. Playlist size estimates use available duration/bitrate metadata; they are not guaranteed exact sizes.
 - Partial downloads are offered only for supported single-video sources. Start/end values are checked in the UI and again against authoritative video duration in Rust; playlists and unsupported streaming protocols are rejected.
 - English and Arabic switch from the globe control. Arabic uses RTL layout.
