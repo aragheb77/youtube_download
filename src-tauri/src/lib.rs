@@ -596,17 +596,17 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     std::fs::create_dir_all(&folder).map_err(|e| format!("Cannot create download folder: {e}"))?;
     let chapters_mode = !selected_chapters.is_empty();
     let base_template = if chapters_mode {
-        "%(autonumber)02d - %(title).100B - section.%(ext)s"
+        "%(autonumber)02d - %(title).100B [%(id)s] - section.%(ext)s"
     } else if playlist && request.playlist_folder {
-        if request.numbering { "%(playlist_title)s/%(playlist_index)02d - %(title).150B.%(ext)s" }
-        else { "%(playlist_title)s/%(title).150B.%(ext)s" }
+        if request.numbering { "%(playlist_title)s/%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s" }
+        else { "%(playlist_title)s/%(title).150B [%(id)s].%(ext)s" }
     } else if playlist && request.numbering {
-        "%(playlist_index)02d - %(title).150B.%(ext)s"
-    } else { "%(title).150B.%(ext)s" };
+        "%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s"
+    } else { "%(title).150B [%(id)s].%(ext)s" };
     let output_template = if has_partial_range && !playlist && !chapters_mode {
         let start_label = request.start_seconds.unwrap_or(0.0) as u64;
         let end_label = request.end_seconds.unwrap_or(0.0) as u64;
-        format!("%(title).130B - section {}-{}.%(ext)s", start_label, end_label)
+        format!("%(title).130B [%(id)s] - section {}-{}.%(ext)s", start_label, end_label)
     } else { base_template.to_string() };
     let temp_folder = folder.join(format!(".clipnest-temp-{}", std::process::id()));
     let staged_output = temp_folder.join("output");
@@ -693,6 +693,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
             Ok(relative) => relative.to_path_buf(),
             Err(error) => { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(format!("Cannot resolve staged output path: {error}")); }
         };
+        let relative = if chapters_mode { relative } else { strip_youtube_id_suffix(&relative) };
         let destination = folder.join(relative);
         if let Some(parent) = destination.parent() {
             if let Err(error) = tokio::fs::create_dir_all(parent).await { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(format!("Cannot create final output folder: {error}")); }
@@ -733,6 +734,18 @@ fn collect_media_files(root: &PathBuf) -> Result<Vec<PathBuf>, String> {
     visit(root, &mut files)?;
     files.sort();
     Ok(files)
+}
+fn strip_youtube_id_suffix(path: &PathBuf) -> PathBuf {
+    let stem = path.file_stem().and_then(|name| name.to_str()).unwrap_or("download");
+    let extension = path.extension().and_then(|name| name.to_str()).unwrap_or("");
+    if let Some(open) = stem.rfind(" [") {
+        let candidate = &stem[open + 2..];
+        if candidate.len() == 11 && candidate.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            let clean = &stem[..open];
+            return path.parent().unwrap_or_else(|| std::path::Path::new("")).join(format!("{clean}.{extension}"));
+        }
+    }
+    path.clone()
 }
 fn unique_output_path(path: PathBuf) -> PathBuf {
     if !path.exists() { return path; }
@@ -1031,6 +1044,13 @@ mod tests {
         assert!(selector.starts_with("best[height<=720]"));
         assert!(selector.contains("bestvideo[height<=720]+bestaudio"));
         assert!(!selector.starts_with("bestvideo+bestaudio"));
+    }
+    #[test]
+    fn final_output_names_strip_only_the_youtube_id_suffix() {
+        let with_id = PathBuf::from("playlist/01 - A readable title [abcdefghijk].mp4");
+        assert_eq!(strip_youtube_id_suffix(&with_id), PathBuf::from("playlist/01 - A readable title.mp4"));
+        let bracket_title = PathBuf::from("A title [special edition].mp4");
+        assert_eq!(strip_youtube_id_suffix(&bracket_title), bracket_title);
     }
 
 }
