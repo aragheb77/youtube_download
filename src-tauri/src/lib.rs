@@ -457,6 +457,19 @@ fn video_format_selector(quality: &str) -> &'static str {
         _ => "bestvideo+bestaudio/best",
     }
 }
+fn section_format_selector(quality: &str) -> &'static str {
+    // Prefer a single progressive stream for ranged downloads so FFmpeg can
+    // seek/cut one source instead of fetching and muxing separate full streams.
+    // This is a quality ceiling, not a guarantee that YouTube will serve a
+    // progressive format; fall back to adaptive video+audio when needed.
+    match quality {
+        "1080p" => "best[height<=1080]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
+        "720p" => "best[height<=720]/bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best",
+        "480p" => "best[height<=480]/bestvideo[height<=480]+bestaudio/best[height<=480]/bestvideo+bestaudio/best",
+        "360p" => "best[height<=360]/bestvideo[height<=360]+bestaudio/best[height<=360]/bestvideo+bestaudio/best",
+        _ => "best/bestvideo+bestaudio",
+    }
+}
 fn size_from_format(f: &Value, duration: f64) -> Option<f64> {
     f.get("filesize").or_else(|| f.get("filesize_approx")).and_then(Value::as_f64)
         .or_else(|| f.get("tbr").or_else(|| f.get("abr")).and_then(Value::as_f64).filter(|b| *b > 0.0)
@@ -625,7 +638,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}"));
     }
     if request.quality == "MP3" { cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]); }
-    else { cmd.args(["-f", video_format_selector(&request.quality)]); }
+    else { let selector = if has_partial_range || chapters_mode { section_format_selector(&request.quality) } else { video_format_selector(&request.quality) }; cmd.args(["-f", selector]); }
     cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s");
     cmd.arg(&request.url);
     let initial_stage = if chapters_mode { format!("Downloading {} selected chapter(s); section progress may be limited by YouTube", selected_chapters.len()) }
@@ -1011,6 +1024,13 @@ mod tests {
     fn progress_parser_rejects_invalid_percent() {
         assert_eq!(parse_progress_percent("[download] 120% of 1MiB"), None);
         assert_eq!(parse_progress_percent("[download] unknown% of 1MiB"), None);
+    }
+    #[test]
+    fn section_download_prefers_progressive_streams_before_adaptive_pairing() {
+        let selector = section_format_selector("720p");
+        assert!(selector.starts_with("best[height<=720]"));
+        assert!(selector.contains("bestvideo[height<=720]+bestaudio"));
+        assert!(!selector.starts_with("bestvideo+bestaudio"));
     }
 
 }
