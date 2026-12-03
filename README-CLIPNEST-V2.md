@@ -56,3 +56,15 @@ Use only content you own, have permission to save, or that the platform explicit
 - Partial range and chapter jobs use yt-dlp's --download-sections; the app does not intentionally fetch the entire source and trim it locally. yt-dlp reports transferred media bytes during progress. YouTube can throttle section requests independently of requested segment size, so a small segment may still take longer than expected; transfer-byte display helps diagnose this and does not include all protocol overhead.
 - Completed file paths are captured with explicit UTF-8 output settings, then checked using the installed absolute FFprobe path. Validation checks stream presence and requested section duration; a validation/tooling error is distinct from an yt-dlp download failure.
 - Long playlist preview timeout was raised to 180 seconds and the app avoids a second full metadata extraction for the playlist's first item.
+
+
+## User settings, progress and performance
+
+- The Settings window is available beside the language and theme controls. It stores UI scale, theme, accent color, background color, and text color locally. Reset appearance restores the default dark palette and scale.
+- Download tool repair/reinstallation (yt-dlp, Deno, FFmpeg and FFprobe) is included in Settings, with confirmation and progress feedback. Existing tools are retained if the staged update fails.
+- Download progress uses yt-dlp's reported percentage and byte totals where available. When no trustworthy percentage is exposed, ClipNest shows an animated indeterminate bar instead of inventing a fixed 0% reading.
+- Multi-chapter downloads report the number of completed output files against the selected chapter count while the current section is still being fetched. The app only reports 100% after validation and finalization.
+- yt-dlp's video IDs remain in isolated staging filenames to prevent same-title playlist items from overwriting one another; the final user-visible filenames remove the trailing ID while preserving title, playlist numbering, and chapter numbering.
+- Preview responses are cached in the frontend for five minutes, and full video metadata from a preview is cached in Rust for ten minutes to avoid an unnecessary second extraction before a partial/chapter download. Download requests still obtain fresh media URLs from yt-dlp itself.
+- Partial/chapter format selection prefers a single progressive stream up to the chosen quality ceiling before falling back to adaptive video/audio streams. This can reduce unnecessary stream merging and data transfer, but it is not a guarantee against YouTube/CDN range-request overfetch or throttling. Validate actual network usage on Windows with a clean adapter baseline and compare full-video versus partial/chapter runs.
+- Clicking Browse in the completion dialog opens the output folder and closes the dialog on success; if Explorer launch fails, the dialog remains available and the error is surfaced.
