@@ -510,11 +510,11 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         let mut buffer = Vec::new();
         loop {
             buffer.clear();
-            match reader.read_until(b'\\n', &mut buffer).await {
+            match reader.read_until(b'\n', &mut buffer).await {
                 Ok(0) => break,
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buffer);
-                    let line = line.trim_end_matches(|ch| ch == '\\r' || ch == '\\n');
+                    let line = line.trim_end_matches(|ch| ch == '\r' || ch == '\n');
                     if let Some(path) = line.strip_prefix("__CLIPNEST_FILE__") {
                         if let Ok(mut files) = files_for_reader.lock() {
                             files.push(PathBuf::from(path.trim()));
