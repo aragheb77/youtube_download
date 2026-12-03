@@ -1,6 +1,6 @@
 [package]
 name = "clipnest"
-version = "2.0.0"
+version = "2.1.0"
 description = "A lightweight bilingual Windows video downloader"
 authors = ["Ragheb"]
 edition = "2021"
@@ -22,4 +22,5 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 sha2 = "0.10"
 futures-util = "0.3"
 sevenz-rust = "0.6.1"
+zip = "2"
 tauri-plugin-clipboard-manager = "2"

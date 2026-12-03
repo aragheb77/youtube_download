@@ -39,22 +39,95 @@ jobs:
         run: npm run build
       - name: Format Rust source
         run: cargo fmt --manifest-path src-tauri/Cargo.toml
+      - name: Verify Rust formatting
+        run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
-      - name: Build Windows app and installer
-        run: npx tauri build --bundles nsis
-      - name: Report artifact sizes
+      - name: Validate installer PowerShell script syntax
         shell: pwsh
         run: |
-          $app = Get-Item "src-tauri/target/release/clipnest.exe"
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("src-tauri/windows/install-tools.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List; throw "Installer tool setup script contains PowerShell syntax errors." }
+      - name: Provision and smoke-test the real Windows download tools
+        shell: pwsh
+        run: |
+          $toolDir = Join-Path $env:RUNNER_TEMP "clipnest-tool-smoke"
+          $env:CLIPNEST_TOOLS_DIR = $toolDir
+          $env:CLIPNEST_NONINTERACTIVE = "1"
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File "src-tauri/windows/install-tools.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "Download tool provisioning smoke test failed." }
+          foreach ($entry in @(@("yt-dlp.exe","--version"),@("deno.exe","--version"),@("ffmpeg.exe","-version"),@("ffprobe.exe","-version"))) {
+            $exe = Join-Path $toolDir $entry[0]
+            if (-not (Test-Path $exe -PathType Leaf)) { throw "Missing provisioned tool: $($entry[0])" }
+            $output = & $exe $entry[1] 2>&1
+            if ($LASTEXITCODE -ne 0 -or -not ($output -join "")) { throw "Provisioned tool failed runtime smoke test: $($entry[0])" }
+            Write-Host "$($entry[0]) runtime check passed."
+          }
+          # Re-running installer setup with a healthy toolset must preserve binaries
+          # and must not download/reinstall the tools during an ordinary app update.
+          $before = @("yt-dlp.exe","deno.exe","ffmpeg.exe","ffprobe.exe") | ForEach-Object { (Get-FileHash (Join-Path $toolDir $_) -Algorithm SHA256).Hash }
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File "src-tauri/windows/install-tools.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "Installer upgrade-preservation smoke test failed." }
+          $after = @("yt-dlp.exe","deno.exe","ffmpeg.exe","ffprobe.exe") | ForEach-Object { (Get-FileHash (Join-Path $toolDir $_) -Algorithm SHA256).Hash }
+          if (($before -join "|") -ne ($after -join "|")) { throw "Installer setup modified healthy download tools during an upgrade." }
+          Write-Host "Installer upgrade-preservation check passed."
+          $ffmpeg = Join-Path $toolDir "ffmpeg.exe"
+          $ffprobe = Join-Path $toolDir "ffprobe.exe"
+          $smokeAudio = Join-Path $toolDir "clipnest-smoke.wav"
+          & $ffmpeg -hide_banner -loglevel error -f lavfi -i "anullsrc=r=44100:cl=stereo" -t 1 -c:a pcm_s16le -y $smokeAudio
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $smokeAudio)) { throw "FFmpeg could not create a smoke-test media file." }
+          $duration = & $ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 $smokeAudio
+          if ($LASTEXITCODE -ne 0 -or [double]::Parse(($duration | Select-Object -First 1), [Globalization.CultureInfo]::InvariantCulture) -le 0) { throw "FFprobe could not read the smoke-test media file." }
+          $ytDlp = Join-Path $toolDir "yt-dlp.exe"
+          $deno = Join-Path $toolDir "deno.exe"
+          & $ytDlp --js-runtimes "deno:$deno" --remote-components ejs:github --list-extractors | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "yt-dlp rejected the configured Deno/EJS runtime arguments." }
+          Write-Host "FFmpeg encode, FFprobe inspection, and yt-dlp Deno/EJS argument checks passed."
+      - name: Build Windows app and installer
+        run: npx tauri build --bundles nsis
+      - name: Sign Windows binaries when a trusted certificate is configured
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $files = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" | ForEach-Object { $_.FullName })
+          if ($env:WINDOWS_CERTIFICATE_BASE64 -and $env:WINDOWS_CERTIFICATE_PASSWORD) {
+            $pfx = Join-Path $env:RUNNER_TEMP "clipnest-signing.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+            $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+            if (-not $signtool) { throw "Windows SDK signtool.exe was not found." }
+            foreach ($file in $files) {
+              & $signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $pfx /p $env:WINDOWS_CERTIFICATE_PASSWORD $file
+              if ($LASTEXITCODE -ne 0) { throw "Signing failed for $file" }
+            }
+            Remove-Item $pfx -Force
+          } else {
+            Write-Host "Code signing skipped: configure WINDOWS_CERTIFICATE_BASE64 and WINDOWS_CERTIFICATE_PASSWORD repository secrets to sign releases."
+          }
+      - name: Report artifact sizes and generate SHA-256 checksums
+        shell: pwsh
+        run: |
           $setup = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
-          Write-Host ("App EXE: {0:N1} MB" -f ($app.Length / 1MB))
-          Write-Host ("Installer: {0:N1} MB" -f ($setup.Length / 1MB))
-      - name: Upload Windows installer and app
+          if (-not $setup) { throw "Windows installer was not produced." }
+          $hash = (Get-FileHash -Path $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $checksumPath = "$($setup.FullName).sha256"
+          Set-Content -Path $checksumPath -Value "$hash  $($setup.Name)" -Encoding ascii
+          Write-Host ("Single Windows installer: {0:N1} MB" -f ($setup.Length / 1MB))
+          Write-Host ("SHA-256: {0}" -f $hash)
+      - name: Verify single installer output
+        shell: pwsh
+        run: |
+          $setups = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe")
+          if ($setups.Count -ne 1) { throw "Expected exactly one NSIS installer EXE, found $($setups.Count)." }
+          Write-Host "Verified single installer: $($setups[0].Name)"
+      - name: Upload single Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: ClipNest-v2-Windows-x64
+          name: ClipNest-Installer-Windows-x64
           path: |
-            src-tauri/target/release/clipnest.exe
             src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.exe.sha256
           if-no-files-found: error
