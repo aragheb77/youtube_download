@@ -23,7 +23,7 @@ pub struct PlaylistItem { id: String, index: usize, title: String, duration: Opt
 #[derive(Serialize, Clone)]
 pub struct Chapter { index: usize, title: String, start_seconds: f64, end_seconds: f64 }
 #[derive(Deserialize, Clone)]
-pub struct ChapterSelection { index: usize, title: String, start_seconds: f64, end_seconds: f64 }
+pub struct ChapterSelection { index: usize }
 #[derive(Serialize)]
 pub struct PreviewResult {
     title: String, channel: String, duration: Option<f64>, thumbnail: Option<String>,
@@ -333,6 +333,7 @@ fn chapters_from_metadata(info: &Value) -> Vec<Chapter> {
         Some(Chapter { index: i + 1, title: chapter.get("title").and_then(Value::as_str).unwrap_or("Chapter").to_string(), start_seconds: start, end_seconds: end })
     }).collect()
 }
+#[cfg(test)]
 fn youtube_id_from_url(url: &str) -> String {
     if let Some(id) = url.split("v=").nth(1) { return id.split(['&', '#']).next().unwrap_or("video").to_string(); }
     for marker in ["youtu.be/", "/shorts/", "/embed/"] {
@@ -408,9 +409,9 @@ async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Comm
 }
 fn validate_url(url: &str) -> Result<(), String> {
     let u = url.trim().to_lowercase();
-    if (u.starts_with("https://www.youtube.com/") || u.starts_with("https://youtube.com/")
+    if u.starts_with("https://www.youtube.com/") || u.starts_with("https://youtube.com/")
         || u.starts_with("https://m.youtube.com/") || u.starts_with("https://youtu.be/")
-        || u.starts_with("https://music.youtube.com/")) { Ok(()) }
+        || u.starts_with("https://music.youtube.com/") { Ok(()) }
     else { Err("Please enter a valid YouTube URL.".into()) }
 }
 async fn json_from_yt(app: &AppHandle, url: &str, playlist: bool) -> Result<Value, String> {
@@ -739,11 +740,13 @@ fn collect_media_files(root: &PathBuf) -> Result<Vec<PathBuf>, String> {
 fn strip_youtube_id_suffix(path: &PathBuf) -> PathBuf {
     let stem = path.file_stem().and_then(|name| name.to_str()).unwrap_or("download");
     let extension = path.extension().and_then(|name| name.to_str()).unwrap_or("");
-    if let Some(open) = stem.rfind(" [") {
-        let candidate = &stem[open + 2..];
-        if candidate.len() == 11 && candidate.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-            let clean = &stem[..open];
-            return path.parent().unwrap_or_else(|| std::path::Path::new("")).join(format!("{clean}.{extension}"));
+    if stem.ends_with(']') {
+        if let Some(open) = stem.rfind(" [") {
+            let candidate = &stem[open + 2..stem.len() - 1];
+            if candidate.len() == 11 && candidate.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                let clean = &stem[..open];
+                return path.parent().unwrap_or_else(|| std::path::Path::new("")).join(format!("{clean}.{extension}"));
+            }
         }
     }
     path.clone()
