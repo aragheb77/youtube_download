@@ -348,10 +348,10 @@ async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Comm
         let mut reader = BufReader::new(stdout); let mut buffer = Vec::new();
         loop {
             buffer.clear();
-            match reader.read_until(b'\\n', &mut buffer).await {
+            match reader.read_until(b'\n', &mut buffer).await {
                 Ok(0) => break,
                 Ok(_) => {
-                    let line = String::from_utf8_lossy(&buffer).trim_end_matches(|ch| ch == '\\r' || ch == '\\n').to_string();
+                    let line = String::from_utf8_lossy(&buffer).trim_end_matches(|ch| ch == '\r' || ch == '\n').to_string();
                     emit_output(&app_out, &line);
                 }
                 Err(error) => { let _ = app_out.emit("download-log", format!("stdout reader error: {error}")); break; }
@@ -363,7 +363,7 @@ async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Comm
         let mut reader = BufReader::new(stderr); let mut captured = Vec::new(); let mut buffer = Vec::new();
         loop {
             buffer.clear();
-            match reader.read_until(b'\\n', &mut buffer).await {
+            match reader.read_until(b'\n', &mut buffer).await {
                 Ok(0) => break,
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buffer).trim_end().to_string();
@@ -614,9 +614,9 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
     if state.cancelled.load(Ordering::SeqCst) { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err("Download cancelled.".into()); }
     if !success {
         let _ = tokio::fs::remove_dir_all(&temp_folder).await;
-        let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\\n");
-        if detail.contains("HTTP Error 403: Forbidden") { return Err(format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry.\\n{}", detail)); }
-        return Err(if detail.is_empty() { "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string() } else { format!("yt-dlp failed:\\n{}", detail) });
+        let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+        if detail.contains("HTTP Error 403: Forbidden") { return Err(format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry.\n{}", detail)); }
+        return Err(if detail.is_empty() { "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string() } else { format!("yt-dlp failed:\n{}", detail) });
     }
     let mut files = match collect_media_files(&staged_output) {
         Ok(files) => files,
