@@ -550,71 +550,101 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, request: Down
         }
     }
     state.cancelled.store(false, Ordering::SeqCst);
-    let exe = tool_path(&app, "yt-dlp.exe")?; let ffmpeg = tool_path(&app, "ffmpeg.exe")?; let ffprobe = tool_path(&app, "ffprobe.exe")?;
+    let exe = tool_path(&app, "yt-dlp.exe")?;
+    let ffmpeg = tool_path(&app, "ffmpeg.exe")?;
+    let ffprobe = tool_path(&app, "ffprobe.exe")?;
+    let deno = tool_path(&app, "deno.exe")?;
     let folder = PathBuf::from(&request.folder);
     std::fs::create_dir_all(&folder).map_err(|e| format!("Cannot create download folder: {e}"))?;
-    let base_template = if playlist && request.playlist_folder {
-        if request.numbering { "%(playlist_title)s/%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s" } else { "%(playlist_title)s/%(title).150B [%(id)s].%(ext)s" }
-    } else if playlist && request.numbering { "%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s" }
-    else { "%(title).150B [%(id)s].%(ext)s" };
-    let deno = tool_path(&app, "deno.exe")?;
-    let jobs: Vec<Option<Chapter>> = if selected_chapters.is_empty() { vec![None] } else { selected_chapters.iter().cloned().map(Some).collect() };
-    let mut completed_files = Vec::<PathBuf>::new();
-    for (job_index, chapter) in jobs.iter().enumerate() {
-        if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
-        let temp_folder = folder.join(format!(".clipnest-temp-{}-{}", std::process::id(), job_index + 1));
-        tokio::fs::create_dir_all(&temp_folder).await.map_err(|e| format!("Cannot create temporary download folder: {e}"))?;
-        let output_template = if let Some(ch) = chapter {
-            let title = safe_filename_component(&ch.title, 100);
-            let id = youtube_id_from_url(&request.url);
-            format!("{:02} - {} [{}].%(ext)s", ch.index, title, safe_filename_component(id, 20))
-        } else if has_partial_range && !playlist {
-            let start_label = request.start_seconds.unwrap_or(0.0) as u64;
-            let end_label = request.end_seconds.unwrap_or(0.0) as u64;
-            format!("%(title).130B [%(id)s] - section {}-{}%(ext)s", start_label, end_label)
-        } else { base_template };
-        let mut cmd = Command::new(&exe); hide_console(&mut cmd);
-        cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
-            .arg(ffmpeg.parent().unwrap_or(&ffmpeg)).arg("--output").arg(output_template).arg("--paths").arg(&folder)
-            .arg("--paths").arg(format!("temp:{}", temp_folder.display()));
-        cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
-        cmd.arg("--js-runtimes").arg(format!("deno:{}", deno)).arg("--remote-components").arg("ejs:github");
-        if playlist {
-            cmd.arg("--yes-playlist");
-            let mut selected_indices = request.selected_playlist_items.clone();
-            selected_indices.sort_unstable();
-            selected_indices.dedup();
-            cmd.arg("--playlist-items").arg(selected_indices.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
-        } else { cmd.arg("--no-playlist"); }
-        if let Some(ch) = chapter { cmd.arg("--download-sections").arg(format!("*{:.3}-{:.3}", ch.start_seconds, ch.end_seconds)); }
-        else if let (Some(start), Some(end)) = (request.start_seconds, request.end_seconds) { cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}")); }
-        if request.quality == "MP3" { cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]); }
-        else { cmd.args(["-f", video_format_selector(&request.quality)]); }
-        cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s");
-        cmd.arg("--print").arg("after_move:__CLIPNEST_FILE__%(filepath)s").arg(&request.url);
-        if let Some(ch) = chapter { let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":format!("Chapter {} of {}",ch.index,selected_chapters.len())})); }
-        let run_result = run_ytdlp_command(&app, &state, cmd).await;
-        let _ = tokio::fs::remove_dir_all(&temp_folder).await;
-        let (success, files, error_lines) = run_result?;
-        if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
-        if !success {
-            let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-            if detail.contains("HTTP Error 403: Forbidden") { return Err(format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry.\n{}", detail)); }
-            return Err(if detail.is_empty() { "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string() } else { format!("yt-dlp failed:\n{}", detail) });
-        }
-        if files.is_empty() { return Err("yt-dlp exited successfully but did not report any completed media file. Nothing was marked as downloaded.".into()); }
-        let expected_duration = chapter.as_ref().map(|ch| ch.end_seconds - ch.start_seconds)
-            .or_else(|| request.start_seconds.zip(request.end_seconds).map(|(start, end)| end - start));
-        for file in &files { validate_downloaded_media(file, &ffprobe, request.quality == "MP3", expected_duration).await.map_err(|e| format!("Media validation failed for {}: {e}", file.display()))?; }
-        if !selected_chapters.is_empty() {
-            let percent = (job_index + 1) as f64 * 100.0 / selected_chapters.len() as f64;
-            let _ = app.emit("download-progress", json!({"percent":percent,"speed":"","eta":"","downloadedBytes":0,"stage":format!("Completed chapter {} of {}",job_index+1,selected_chapters.len())}));
-        }
-        completed_files.extend(files);
+    let chapters_mode = !selected_chapters.is_empty();
+    let base_template = if chapters_mode {
+        "%(autonumber)02d - %(title).100B [%(id)s] - section.%(ext)s"
+    } else if playlist && request.playlist_folder {
+        if request.numbering { "%(playlist_title)s/%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s" }
+        else { "%(playlist_title)s/%(title).150B [%(id)s].%(ext)s" }
+    } else if playlist && request.numbering {
+        "%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s"
+    } else { "%(title).150B [%(id)s].%(ext)s" };
+    let output_template = if has_partial_range && !playlist && !chapters_mode {
+        let start_label = request.start_seconds.unwrap_or(0.0) as u64;
+        let end_label = request.end_seconds.unwrap_or(0.0) as u64;
+        format!("%(title).130B [%(id)s] - section {}-{}%(ext)s", start_label, end_label)
+    } else { base_template.to_string() };
+    let temp_folder = folder.join(format!(".clipnest-temp-{}", std::process::id()));
+    tokio::fs::create_dir_all(&temp_folder).await.map_err(|e| format!("Cannot create temporary download folder: {e}"))?;
+    let mut cmd = Command::new(&exe);
+    hide_console(&mut cmd);
+    cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--merge-output-format", "mp4", "--ffmpeg-location"])
+        .arg(ffmpeg.parent().unwrap_or(&ffmpeg)).arg("--output").arg(output_template).arg("--paths").arg(&folder)
+        .arg("--paths").arg(format!("temp:{}", temp_folder.display()));
+    cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+    cmd.arg("--js-runtimes").arg(format!("deno:{}", deno.display())).arg("--remote-components").arg("ejs:github");
+    if playlist {
+        cmd.arg("--yes-playlist");
+        let mut selected_indices = request.selected_playlist_items.clone();
+        selected_indices.sort_unstable();
+        selected_indices.dedup();
+        cmd.arg("--playlist-items").arg(selected_indices.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+    } else { cmd.arg("--no-playlist"); }
+    if chapters_mode {
+        let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":format!("Downloading {} selected chapters",selected_chapters.len())}));
+        // One yt-dlp session downloads all requested ranges and uses autonumber
+        // to create separate temporary files. This avoids re-extracting the
+        // same YouTube metadata once for every chapter.
+        for ch in &selected_chapters { cmd.arg("--download-sections").arg(format!("*{:.3}-{:.3}", ch.start_seconds, ch.end_seconds)); }
+    } else if let (Some(start), Some(end)) = (request.start_seconds, request.end_seconds) {
+        cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}"));
     }
-    if completed_files.is_empty() { return Err("No media files were completed.".into()); }
-    let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": completed_files.len()}));
+    if request.quality == "MP3" { cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]); }
+    else { cmd.args(["-f", video_format_selector(&request.quality)]); }
+    cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s");
+    cmd.arg("--print").arg("after_move:__CLIPNEST_FILE__%(filepath)s").arg(&request.url);
+    let run_result = run_ytdlp_command(&app, &state, cmd).await;
+    let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+    let (success, mut files, error_lines) = run_result?;
+    if state.cancelled.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
+    if !success {
+        let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+        if detail.contains("HTTP Error 403: Forbidden") { return Err(format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry.\n{}", detail)); }
+        return Err(if detail.is_empty() { "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string() } else { format!("yt-dlp failed:\n{}", detail) });
+    }
+    if files.is_empty() { return Err("yt-dlp exited successfully but did not report any completed media file. Nothing was marked as downloaded.".into()); }
+    if chapters_mode {
+        files.sort_by_key(|path| path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default());
+        if files.len() != selected_chapters.len() { return Err(format!("Requested {} chapters, but yt-dlp completed {} section files. Some selected chapters may have failed.", selected_chapters.len(), files.len())); }
+        let id = safe_filename_component(&youtube_id_from_url(&request.url), 20);
+        let mut renamed = Vec::with_capacity(files.len());
+        for (file, chapter) in files.iter().zip(selected_chapters.iter()) {
+            let title = safe_filename_component(&chapter.title, 100);
+            let ext = file.extension().and_then(|e| e.to_str()).unwrap_or(if request.quality == "MP3" { "mp3" } else { "mp4" });
+            let target = folder.join(format!("{:02} - {} [{}].{}", chapter.index, title, id, ext));
+            let target = unique_output_path(target);
+            std::fs::rename(file, &target).map_err(|e| format!("Could not rename chapter {} output: {e}", chapter.index))?;
+            renamed.push(target);
+        }
+        files = renamed;
+    }
+    let expected_range = request.start_seconds.zip(request.end_seconds).map(|(start, end)| end - start);
+    for (i, file) in files.iter().enumerate() {
+        let expected_duration = if chapters_mode { selected_chapters.get(i).map(|ch| ch.end_seconds - ch.start_seconds) } else { expected_range };
+        validate_downloaded_media(file, &ffprobe, request.quality == "MP3", expected_duration).await
+            .map_err(|e| format!("Media validation failed for {}: {e}", file.display()))?;
+    }
+    if chapters_mode { let _ = app.emit("download-progress", json!({"percent":100.0,"speed":"","eta":"","downloadedBytes":0,"stage":format!("Completed {} chapter files",files.len())})); }
+    let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": files.len()}));
     Ok(())
+}
+fn unique_output_path(path: PathBuf) -> PathBuf {
+    if !path.exists() { return path; }
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new(""));
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("download");
+    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    for suffix in 2..10000 {
+        let candidate = if extension.is_empty() { parent.join(format!("{stem} ({suffix})")) }
+            else { parent.join(format!("{stem} ({suffix}).{extension}")) };
+        if !candidate.exists() { return candidate; }
+    }
+    path
 }
 fn duration_is_close(actual: f64, expected: f64) -> bool {
     actual.is_finite() && actual > 0.0 && expected.is_finite() && expected > 0.0 && (actual - expected).abs() <= 4.0
