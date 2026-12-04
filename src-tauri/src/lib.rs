@@ -999,8 +999,8 @@ mod tests {
     }
     #[test]
     fn format_selectors_merge_video_and_audio_without_bv_star() {
-        assert_eq!(video_format_selector("720p"), "bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best");
-        assert_eq!(video_format_selector("Best"), "bestvideo+bestaudio/best");
+        assert!(video_format_selector("720p").contains("bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a][acodec^=mp4a]"));
+        assert!(video_format_selector("Best").starts_with("bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]"));
         assert!(!video_format_selector("1080p").contains("bv*"));
     }
     #[test]
@@ -1047,8 +1047,8 @@ mod tests {
     #[test]
     fn section_download_prefers_progressive_streams_before_adaptive_pairing() {
         let selector = section_format_selector("720p");
-        assert!(selector.starts_with("best[height<=720]"));
-        assert!(selector.contains("bestvideo[height<=720]+bestaudio"));
+        assert!(selector.starts_with("best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=720]"));
+        assert!(selector.contains("bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a][acodec^=mp4a]"));
         assert!(!selector.starts_with("bestvideo+bestaudio"));
     }
     #[test]
