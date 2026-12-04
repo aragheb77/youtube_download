@@ -450,26 +450,28 @@ fn video_url(entry: &Value) -> String {
     }
     String::new()
 }
+// Prefer Samsung Smart TV / USB-friendly MP4 streams: H.264 (AVC) video and
+// AAC audio. yt-dlp's --merge-output-format mp4 only changes the container;
+// it does not transcode VP9/AV1/Opus into codecs supported by many TVs.
 fn video_format_selector(quality: &str) -> &'static str {
     match quality {
-        "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
-        "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best",
-        "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]/bestvideo+bestaudio/best",
-        "360p" => "bestvideo[height<=360]+bestaudio/best[height<=360]/bestvideo+bestaudio/best",
-        _ => "bestvideo+bestaudio/best",
+        "1080p" => "bestvideo[ext=mp4][vcodec^=avc1][height<=1080]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=1080]/bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[ext=mp4]/bestvideo+bestaudio/best",
+        "720p" => "bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=720]/bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[ext=mp4]/bestvideo+bestaudio/best",
+        "480p" => "bestvideo[ext=mp4][vcodec^=avc1][height<=480]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=480]/bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[ext=mp4]/bestvideo+bestaudio/best",
+        "360p" => "bestvideo[ext=mp4][vcodec^=avc1][height<=360]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=360]/bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[ext=mp4]/bestvideo+bestaudio/best",
+        _ => "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[ext=mp4]/bestvideo+bestaudio/best",
     }
 }
 fn section_format_selector(quality: &str) -> &'static str {
-    // Prefer a single progressive stream for ranged downloads so FFmpeg can
-    // seek/cut one source instead of fetching and muxing separate full streams.
-    // This is a quality ceiling, not a guarantee that YouTube will serve a
-    // progressive format; fall back to adaptive video+audio when needed.
+    // Keep partial/chapter outputs on the same TV-compatible H.264 + AAC
+    // preference as full downloads. Prefer progressive MP4 to reduce bytes
+    // fetched, then fall back to adaptive compatible streams.
     match quality {
-        "1080p" => "best[height<=1080]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
-        "720p" => "best[height<=720]/bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best",
-        "480p" => "best[height<=480]/bestvideo[height<=480]+bestaudio/best[height<=480]/bestvideo+bestaudio/best",
-        "360p" => "best[height<=360]/bestvideo[height<=360]+bestaudio/best[height<=360]/bestvideo+bestaudio/best",
-        _ => "best/bestvideo+bestaudio",
+        "1080p" => "best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=1080]/bestvideo[ext=mp4][vcodec^=avc1][height<=1080]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[height<=1080]/bestvideo+bestaudio/best",
+        "720p" => "best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=720]/bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[height<=720]/bestvideo+bestaudio/best",
+        "480p" => "best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=480]/bestvideo[ext=mp4][vcodec^=avc1][height<=480]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[height<=480]/bestvideo+bestaudio/best",
+        "360p" => "best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=360]/bestvideo[ext=mp4][vcodec^=avc1][height<=360]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best[height<=360]/bestvideo+bestaudio/best",
+        _ => "best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/best/bestvideo+bestaudio",
     }
 }
 fn size_from_format(f: &Value, duration: f64) -> Option<f64> {
@@ -1048,6 +1050,21 @@ mod tests {
         assert!(selector.starts_with("best[height<=720]"));
         assert!(selector.contains("bestvideo[height<=720]+bestaudio"));
         assert!(!selector.starts_with("bestvideo+bestaudio"));
+    }
+    #[test]
+    fn full_download_prefers_tv_compatible_h264_aac_mp4_streams() {
+        let selector = video_format_selector("720p");
+        assert!(selector.starts_with("bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a][acodec^=mp4a]"));
+        assert!(selector.contains("best[ext=mp4][vcodec^=avc1][acodec^=mp4a]"));
+        assert!(selector.ends_with("/bestvideo+bestaudio/best"));
+        assert!(!selector.starts_with("bestvideo+bestaudio"));
+    }
+    #[test]
+    fn section_download_prefers_tv_compatible_progressive_mp4_then_adaptive() {
+        let selector = section_format_selector("720p");
+        assert!(selector.starts_with("best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=720]"));
+        assert!(selector.contains("bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a][acodec^=mp4a]"));
+        assert!(selector.contains("/best[height<=720]/bestvideo+bestaudio/best"));
     }
     #[test]
     fn final_output_names_strip_only_the_youtube_id_suffix() {
