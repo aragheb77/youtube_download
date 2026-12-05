@@ -895,11 +895,16 @@ async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> 
     }
     Ok(())
 }
+fn explorer_select_argument(path: &PathBuf) -> String {
+    format!("/select,{}", path.display())
+}
 #[tauri::command]
 fn reveal_path(path: String) -> Result<(), String> {
     let p = PathBuf::from(path);
     if p.is_file() {
-        Command::new("explorer.exe").arg("/select,").arg(p).spawn().map_err(|e| e.to_string())?;
+        // Explorer expects the /select switch and target in one command-line
+        // argument. Command handles Windows quoting for spaces and Unicode.
+        Command::new("explorer.exe").arg(explorer_select_argument(&p)).spawn().map_err(|e| e.to_string())?;
     } else {
         Command::new("explorer.exe").arg(p).spawn().map_err(|e| e.to_string())?;
     }
@@ -1117,6 +1122,11 @@ mod tests {
         assert_eq!(parse_playlist_item_progress("[download] Downloading item 3 of 15"), Some((3,15)));
         assert_eq!(parse_playlist_item_progress("Downloading video 1 of 2"), Some((1,2)));
         assert_eq!(parse_playlist_item_progress("[download] 45.2% of 100MiB"), None);
+    }
+    #[test]
+    fn explorer_select_argument_keeps_unicode_and_spaces_in_one_switch() {
+        let path = PathBuf::from(r"C:\Users\Test User\Downloads\فيديو test.mp4");
+        assert_eq!(explorer_select_argument(&path), r"/select,C:\Users\Test User\Downloads\فيديو test.mp4");
     }
     #[test]
     fn final_output_names_strip_only_the_youtube_id_suffix() {
