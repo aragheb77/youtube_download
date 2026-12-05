@@ -29,7 +29,7 @@ pub struct PreviewResult {
     title: String, channel: String, duration: Option<f64>, thumbnail: Option<String>,
     is_playlist: bool, playlist_title: Option<String>, playlist_count: usize,
     entries: Vec<PlaylistItem>, chapters: Vec<Chapter>, sizes: Value, video_url: String,
-    partial_download_supported: bool,
+    qualities: Vec<String>, partial_download_supported: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -395,7 +395,7 @@ async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Comm
                     if completed > reported {
                         reported = completed;
                         let percent = (completed as f64 * 100.0 / chapter_total as f64).min(99.0);
-                        let stage = if completed == chapter_total { format!("All {} selected chapters downloaded; validating next", chapter_total) } else { format!("{} / {} chapters downloaded; next chapter in progress", completed, chapter_total) };
+                        let stage = if completed == chapter_total { format!("All {} selected chapters downloaded; validating next", chapter_total) } else { format!("Downloading Chapter {} of {}; {} completed", (completed + 1).min(chapter_total), chapter_total, completed) };
                         let _ = app.emit("download-progress", json!({"percent":percent,"progressKnown":false,"speed":"","eta":"","downloadedBytes":0,"completedChapters":completed,"totalChapters":chapter_total,"stage":stage}));
                     }
                 }
@@ -450,27 +450,32 @@ fn video_url(entry: &Value) -> String {
     }
     String::new()
 }
-fn video_format_selector(quality: &str) -> &'static str {
-    match quality {
-        "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
-        "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best",
-        "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]/bestvideo+bestaudio/best",
-        "360p" => "bestvideo[height<=360]+bestaudio/best[height<=360]/bestvideo+bestaudio/best",
-        _ => "bestvideo+bestaudio/best",
-    }
+fn quality_height_cap(quality: &str) -> Option<u32> {
+    quality.strip_suffix('p')?.parse::<u32>().ok().filter(|height| *height > 0)
 }
-fn section_format_selector(quality: &str) -> &'static str {
-    // Prefer a single progressive stream for ranged downloads so FFmpeg can
-    // seek/cut one source instead of fetching and muxing separate full streams.
-    // This is a quality ceiling, not a guarantee that YouTube will serve a
-    // progressive format; fall back to adaptive video+audio when needed.
-    match quality {
-        "1080p" => "best[height<=1080]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
-        "720p" => "best[height<=720]/bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best",
-        "480p" => "best[height<=480]/bestvideo[height<=480]+bestaudio/best[height<=480]/bestvideo+bestaudio/best",
-        "360p" => "best[height<=360]/bestvideo[height<=360]+bestaudio/best[height<=360]/bestvideo+bestaudio/best",
-        _ => "best/bestvideo+bestaudio",
-    }
+fn video_format_selector(quality: &str) -> String {
+    let cap = quality_height_cap(quality).map(|height| format!("[height<={height}]" )).unwrap_or_default();
+    // Prefer TV-friendly H.264/AAC MP4 streams when YouTube exposes them.
+    // The quality ceiling comes from the exact resolutions available in preview.
+    format!("bestvideo[ext=mp4][vcodec^=avc1]{cap}+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]{cap}/bestvideo{cap}+bestaudio/best{cap}/bestvideo+bestaudio/best")
+}
+fn section_format_selector(quality: &str) -> String {
+    // Prefer a progressive, TV-friendly H.264/AAC MP4 for ranged downloads,
+    // then adaptive compatible streams, with the requested resolution ceiling.
+    let cap = quality_height_cap(quality).map(|height| format!("[height<={height}]" )).unwrap_or_default();
+    format!("best[ext=mp4][vcodec^=avc1][acodec^=mp4a]{cap}/bestvideo[ext=mp4][vcodec^=avc1]{cap}+bestaudio[ext=m4a][acodec^=mp4a]/best{cap}/bestvideo+bestaudio/best")
+}
+fn available_quality_options(info: &Value) -> Vec<String> {
+    let mut heights: Vec<u32> = info.get("formats").and_then(Value::as_array).into_iter().flatten()
+        .filter(|format| format.get("vcodec").and_then(Value::as_str).is_some_and(|codec| codec != "none"))
+        .filter_map(|format| format.get("height").and_then(Value::as_u64).map(|height| height as u32))
+        .filter(|height| *height > 0).collect();
+    heights.sort_unstable();
+    heights.dedup();
+    let mut options = vec!["Best".to_string()];
+    options.extend(heights.into_iter().map(|height| format!("{height}p")));
+    options.push("MP3".to_string());
+    options
 }
 fn size_from_format(f: &Value, duration: f64) -> Option<f64> {
     f.get("filesize").or_else(|| f.get("filesize_approx")).and_then(Value::as_f64)
@@ -489,7 +494,9 @@ fn estimate_sizes(info: &Value, entries: &[Value]) -> Value {
         }).collect();
         candidates.sort_by_key(|f| f.get("height").and_then(Value::as_i64).unwrap_or(0));
         let selected = candidates.last().copied();
-        let video_bitrate = selected.and_then(|f| f.get("tbr").and_then(Value::as_f64)).unwrap_or(fallback);
+        // Size estimates should use the same H.264/MP4 quality family preferred by
+    // the download selector where available, not a higher-bitrate VP9/AV1 stream.
+    let video_bitrate = selected.and_then(|f| f.get("tbr").and_then(Value::as_f64)).unwrap_or(fallback);
         let selected_is_video_only = selected.is_some_and(|f| f.get("acodec").and_then(Value::as_str).unwrap_or("none") == "none");
         let audio_bitrate = formats.iter().filter(|f| {
             f.get("vcodec").and_then(Value::as_str).unwrap_or("none") == "none"
@@ -522,7 +529,14 @@ async fn preview(app: AppHandle, cache: State<'_, MetadataCache>, url: String, m
     if first_url.is_empty() { return Err("Playlist has no playable first video.".into()); }
     // Flat playlist entries are enough to render a first-item preview.
     // Avoid a second extractor pass, which can cause unnecessary timeouts on long playlists.
-    let video = if is_playlist { raw_entries[0].clone() } else { meta.clone() };
+    // Flat playlist metadata has durations/titles but no per-video formats.
+    // Resolve only the first entry once so quality options and estimates are
+    // based on real available formats instead of invented fixed labels/bitrates.
+    let video = if is_playlist {
+        let first_metadata = json_from_yt(&app, &first_url, false).await.unwrap_or_else(|_| raw_entries[0].clone());
+        if let Ok(mut entries) = cache.entries.lock() { entries.insert(first_url.trim().to_string(), (Instant::now(), first_metadata.clone())); }
+        first_metadata
+    } else { meta.clone() };
     let entries: Vec<PlaylistItem> = raw_entries.iter().enumerate().map(|(i,e)| {
         let id = e.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         PlaylistItem {
@@ -546,7 +560,7 @@ async fn preview(app: AppHandle, cache: State<'_, MetadataCache>, url: String, m
         thumbnail: video.get("thumbnail").and_then(Value::as_str).map(str::to_string),
         is_playlist, playlist_title: meta.get("title").and_then(Value::as_str).map(str::to_string),
         playlist_count: raw_entries.len(), entries, chapters, sizes, video_url: first_url,
-        partial_download_supported,
+        qualities: available_quality_options(&video), partial_download_supported,
     })
 }
 #[tauri::command]
@@ -561,7 +575,7 @@ fn choose_folder() -> Option<String> {
     rfd::FileDialog::new().set_title("Choose download folder").pick_folder().map(|p| p.to_string_lossy().to_string())
 }
 #[tauri::command]
-async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<'_, MetadataCache>, request: DownloadRequest) -> Result<(), String> {
+async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<'_, MetadataCache>, request: DownloadRequest) -> Result<Vec<String>, String> {
     validate_url(&request.url)?;
     let playlist = request.mode == "playlist";
     if playlist && !request.url.contains("list=") { return Err("This URL does not contain a playlist.".into()); }
@@ -617,7 +631,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     tokio::fs::create_dir_all(&staged_temp).await.map_err(|e| format!("Cannot create isolated temporary folder: {e}"))?;
     let mut cmd = Command::new(&exe);
     hide_console(&mut cmd);
-    cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--concurrent-fragments", "4", "--merge-output-format", "mp4", "--ffmpeg-location"])
+    cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--concurrent-fragments", "4", "--http-chunk-size", "10M", "--merge-output-format", "mp4", "--ffmpeg-location"])
         .arg(ffmpeg.parent().unwrap_or(&ffmpeg)).arg("--output").arg(output_template)
         .arg("--paths").arg(format!("home:{}", staged_output.display()))
         .arg("--paths").arg(format!("temp:{}", staged_temp.display()));
@@ -640,7 +654,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}"));
     }
     if request.quality == "MP3" { cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]); }
-    else { let selector = if has_partial_range || chapters_mode { section_format_selector(&request.quality) } else { video_format_selector(&request.quality) }; cmd.args(["-f", selector]); }
+    else { let selector = if has_partial_range || chapters_mode { section_format_selector(&request.quality) } else { video_format_selector(&request.quality) }; cmd.arg("-f").arg(selector); }
     cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s");
     cmd.arg(&request.url);
     let initial_stage = if chapters_mode { format!("Downloading {} selected chapter(s); section progress may be limited by YouTube", selected_chapters.len()) }
@@ -709,8 +723,9 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     }
     let _ = tokio::fs::remove_dir_all(&temp_folder).await;
     let _ = app.emit("download-progress", json!({"percent":100.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"completedChapters":selected_chapters.len(),"totalChapters":selected_chapters.len(),"stage":"Download complete"}));
-    let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": finalized_files.len()}));
-    Ok(())
+    let file_paths: Vec<String> = finalized_files.iter().map(|file| file.to_string_lossy().to_string()).collect();
+    let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": file_paths}));
+    Ok(file_paths)
 }
 fn chapter_output_number(path: &PathBuf) -> usize {
     path.file_name().and_then(|name| name.to_str())
@@ -810,12 +825,26 @@ fn parse_progress_field(line: &str, start: &str, end: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_string())
 }
+fn parse_playlist_item_progress(line: &str) -> Option<(usize, usize)> {
+    for marker in ["Downloading item ", "Downloading video ", "Downloading playlist item "] {
+        if let Some(rest) = line.split_once(marker).map(|(_, rest)| rest) {
+            let (current, total) = rest.split_once(" of ")?;
+            let current = current.trim().parse::<usize>().ok()?;
+            let total = total.split_whitespace().next()?.trim_matches(|ch: char| !ch.is_ascii_digit()).parse::<usize>().ok()?;
+            if current > 0 && total > 0 && current <= total { return Some((current, total)); }
+        }
+    }
+    None
+}
 fn emit_output(app: &AppHandle, line: &str) {
+    if let Some((current, total)) = parse_playlist_item_progress(line) {
+        let _ = app.emit("download-progress", json!({"percent":0.0,"progressKnown":false,"currentItem":current,"totalItems":total,"stage":format!("Downloading {current} of {total}")}));
+    }
     // Fallback parser for yt-dlp versions/downloaders that print their normal
     // progress line instead of the custom template marker.
     if line.starts_with("[download]") && line.contains('%') && !line.contains("__CLIPNEST_PROGRESS__") {
         if let Some(percent) = parse_progress_percent(line) {
-            let _ = app.emit("download-progress", json!({"percent":percent,"progressKnown":true,"speed":parse_progress_field(line," at "," ETA ").unwrap_or_default(),"eta":parse_progress_field(line," ETA ","").unwrap_or_default(),"downloadedBytes":0,"stage":"Downloading media"}));
+            let _ = app.emit("download-progress", json!({"percent":percent,"progressKnown":true,"speed":parse_progress_field(line," at "," ETA ").unwrap_or_default(),"eta":parse_progress_field(line," ETA ","").unwrap_or_default(),"downloadedBytes":0,"stage":"Downloading media","currentItem":0,"totalItems":0}));
             return;
         }
     }
@@ -996,10 +1025,14 @@ mod tests {
         assert!(expected_hash(sums, "ffmpeg.exe").is_err());
     }
     #[test]
-    fn format_selectors_merge_video_and_audio_without_bv_star() {
-        assert_eq!(video_format_selector("720p"), "bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best");
-        assert_eq!(video_format_selector("Best"), "bestvideo+bestaudio/best");
+    fn format_selectors_prioritize_tv_friendly_h264_aac_and_respect_dynamic_quality_caps() {
+        let selector = video_format_selector("720p");
+        assert!(selector.starts_with("bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a][acodec^=mp4a]"));
+        assert!(selector.contains("best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=720]"));
+        assert!(selector.ends_with("/bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best"));
+        assert!(video_format_selector("1440p").contains("[height<=1440]"));
         assert!(!video_format_selector("1080p").contains("bv*"));
+        assert!(video_format_selector("Best").starts_with("bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]"));
     }
     #[test]
     fn playlist_indices_are_one_based_and_fallback_without_skipping_first_item() {
@@ -1043,11 +1076,29 @@ mod tests {
         assert_eq!(parse_progress_percent("[download] unknown% of 1MiB"), None);
     }
     #[test]
-    fn section_download_prefers_progressive_streams_before_adaptive_pairing() {
+    fn section_download_prefers_progressive_tv_friendly_streams_and_dynamic_caps() {
         let selector = section_format_selector("720p");
-        assert!(selector.starts_with("best[height<=720]"));
-        assert!(selector.contains("bestvideo[height<=720]+bestaudio"));
+        assert!(selector.starts_with("best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=720]"));
+        assert!(selector.contains("bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a][acodec^=mp4a]"));
+        assert!(section_format_selector("1440p").contains("[height<=1440]"));
         assert!(!selector.starts_with("bestvideo+bestaudio"));
+    }
+    #[test]
+    fn available_quality_options_only_include_real_video_resolutions() {
+        let info = json!({"formats":[
+            {"height":360,"vcodec":"avc1.42001e","acodec":"mp4a.40.2"},
+            {"height":720,"vcodec":"vp9","acodec":"none"},
+            {"height":720,"vcodec":"avc1","acodec":"none"},
+            {"height":1080,"vcodec":"none","acodec":"mp4a"},
+            {"height":0,"vcodec":"avc1","acodec":"none"}
+        ]});
+        assert_eq!(available_quality_options(&info), vec!["Best", "360p", "720p", "MP3"]);
+    }
+    #[test]
+    fn playlist_item_progress_parses_current_and_total_without_confusing_video_progress() {
+        assert_eq!(parse_playlist_item_progress("[download] Downloading item 3 of 15"), Some((3,15)));
+        assert_eq!(parse_playlist_item_progress("Downloading video 1 of 2"), Some((1,2)));
+        assert_eq!(parse_playlist_item_progress("[download] 45.2% of 100MiB"), None);
     }
     #[test]
     fn final_output_names_strip_only_the_youtube_id_suffix() {
