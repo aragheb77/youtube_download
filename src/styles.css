@@ -205,3 +205,16 @@
 .app .playlist-item,
 .app .chapter-item { border-color: var(--border-color); }
 .app .settings-footer .ok-btn { background: var(--surface-color); border-color: var(--border-color); color: var(--text); }
+
+.app .topbar,
+.app .mode-switch { background: var(--surface-color); border-color: var(--border-color); }
+.app .brand-mark,
+.app .section-icon,
+.app .empty-icon,
+.app .setup-mark { background: var(--control-color); color: #fff; }
+.app .quality-estimates div.selected { border-color: var(--control-color); box-shadow: 0 0 0 1px var(--control-color) inset; }
+.app .quality-estimates div.selected span,
+.app .quality-estimates div.selected b,
+.app .order,
+.app .chapter-number,
+.app .brand-dot { color: var(--control-color); }
