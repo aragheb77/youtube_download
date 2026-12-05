@@ -162,3 +162,59 @@
 [data-theme="light"] .settings-grid input[type=color],[data-theme="light"] .settings-grid select{background:#fff;border-color:#cbd5e1;color:#172338}
 [data-theme="light"] .settings-tools{border-color:#e2e8f0}
 @media(max-width:620px){.settings-grid{grid-template-columns:1fr}.scale-setting{grid-column:auto}.settings-tools{align-items:flex-start;flex-direction:column}.settings-tools .install-tools-btn{width:100%;justify-content:center}.settings-footer{flex-wrap:wrap}.settings-footer button{flex:1}.settings-toggle span{display:none}}
+
+
+/* User-defined appearance tokens (independent of the built-in light/dark mode). */
+.app { font-family: var(--font-family, "Segoe UI", Arial, sans-serif); }
+.app .card,
+.app .progress-area,
+.app .settings-grid,
+.app .settings-modal { background-color: var(--surface-color); border-color: var(--border-color); }
+.app .settings-modal { color: var(--text); }
+.app .settings-heading p,
+.app .settings-tools p,
+.app .settings-grid > label { color: var(--text); }
+.app .url-input-row input,
+.app .quality-select-wrap select,
+.app .folder-path,
+.app .partial-range input,
+.app .settings-grid select,
+.app .settings-grid input[type=color] { background-color: var(--surface-color); border-color: var(--border-color); color: var(--text); }
+.app .settings-toggle,
+.app .theme-toggle,
+.app .language,
+.app .paste-btn,
+.app .folder-btn,
+.app .selection-actions button,
+.app .section-mode-select button,
+.app .ok-btn { background-color: var(--surface-color); border-color: var(--border-color); color: var(--text); }
+.app .mode.active,
+.app .download-btn,
+.app .install-tools-btn:not(.secondary),
+.app .browse-btn { background: var(--control-color); border-color: var(--control-color); color: #fff; }
+.app .mode.active:hover,
+.app .download-btn:hover:not(:disabled),
+.app .install-tools-btn:not(.secondary):hover:not(:disabled),
+.app .browse-btn:hover { filter: brightness(1.08); }
+.app input[type="checkbox"],
+.app input[type="range"] { accent-color: var(--control-color); }
+.app .progress-track { background-color: var(--border-color); }
+.app .quality-estimates div,
+.app .playlist-list,
+.app .chapter-list,
+.app .playlist-item,
+.app .chapter-item { border-color: var(--border-color); }
+.app .settings-footer .ok-btn { background: var(--surface-color); border-color: var(--border-color); color: var(--text); }
+
+.app .topbar,
+.app .mode-switch { background: var(--surface-color); border-color: var(--border-color); }
+.app .brand-mark,
+.app .section-icon,
+.app .empty-icon,
+.app .setup-mark { background: var(--control-color); color: #fff; }
+.app .quality-estimates div.selected { border-color: var(--control-color); box-shadow: 0 0 0 1px var(--control-color) inset; }
+.app .quality-estimates div.selected span,
+.app .quality-estimates div.selected b,
+.app .order,
+.app .chapter-number,
+.app .brand-dot { color: var(--control-color); }
