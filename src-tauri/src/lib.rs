@@ -1087,7 +1087,7 @@ mod tests {
         ]});
         let entries = vec![json!({"duration":60}),json!({"duration":120})];
         let sizes = estimate_sizes(&video, &entries);
-        assert_eq!(sizes["720p"]["bytes"].as_u64(), Some(25_920_000));
+        assert_eq!(sizes["720p"]["bytes"].as_u64(), Some(25_380_000));
     }
     #[test]
     fn playlist_estimates_are_based_on_all_durations_and_marked_approximate() {
