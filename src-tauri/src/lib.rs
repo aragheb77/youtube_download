@@ -551,7 +551,7 @@ async fn preview(app: AppHandle, cache: State<'_, MetadataCache>, url: String, m
     // Resolve only the first entry once so quality options and estimates are
     // based on real available formats instead of invented fixed labels/bitrates.
     let video = if is_playlist {
-        let first_metadata = json_from_yt(&app, &first_url, false).await.unwrap_or_else(|_| raw_entries[0].clone());
+        let first_metadata = timeout(Duration::from_secs(45), json_from_yt(&app, &first_url, false)).await.ok().and_then(|result| result.ok()).unwrap_or_else(|_| raw_entries[0].clone());
         if let Ok(mut entries) = cache.entries.lock() { entries.insert(first_url.trim().to_string(), (Instant::now(), first_metadata.clone())); }
         first_metadata
     } else { meta.clone() };
