@@ -454,7 +454,7 @@ fn quality_height_cap(quality: &str) -> Option<u32> {
     quality.strip_suffix('p')?.parse::<u32>().ok().filter(|height| *height > 0)
 }
 fn video_format_selector(quality: &str) -> String {
-    let cap = quality_height_cap(quality).map(|height| format!("[height<={height}]" )).unwrap_or_default();
+    let cap = quality_height_cap(quality).map(|height| format!("[height<={height}]")).unwrap_or_default();
     // Prefer TV-friendly H.264/AAC MP4 streams when YouTube exposes them.
     // The quality ceiling comes from the exact resolutions available in preview.
     format!("bestvideo[ext=mp4][vcodec^=avc1]{cap}+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]{cap}/bestvideo{cap}+bestaudio/best{cap}/bestvideo+bestaudio/best")
@@ -494,7 +494,7 @@ fn estimate_sizes(info: &Value, entries: &[Value]) -> Value {
         .filter(|height| *height > 0).collect();
     heights.sort_unstable();
     heights.dedup();
-    let mut profiles: Vec<(String, i64, f64)> = vec![("Best".to_string(), 4320, 4500.0)];
+    let mut profiles: Vec<(String, i64, f64)> = vec![("Best".to_string(), i64::MAX, 4500.0)];
     profiles.extend(heights.into_iter().map(|height| {
         let fallback = match height {
             0..=360 => 700.0,
@@ -1077,6 +1077,17 @@ mod tests {
         assert_eq!(single_sizes["720p"]["bytes"].as_u64(), Some(8_700_000));
         assert_eq!(playlist_sizes["720p"]["bytes"].as_u64(), Some(26_100_000));
         assert_eq!(single_sizes["MP3"]["bytes"].as_u64(), Some(1_440_000));
+    }
+    #[test]
+    fn playlist_size_estimate_prefers_h264_mp4_bitrate_over_higher_vp9_bitrate() {
+        let video = json!({"duration": 60, "formats": [
+            {"height":720,"ext":"mp4","vcodec":"avc1.42001e","acodec":"none","tbr":1000.0},
+            {"height":720,"ext":"webm","vcodec":"vp9","acodec":"none","tbr":2500.0},
+            {"vcodec":"none","acodec":"mp4a.40.2","abr":128.0}
+        ]});
+        let entries = vec![json!({"duration":60}),json!({"duration":120})];
+        let sizes = estimate_sizes(&video, &entries);
+        assert_eq!(sizes["720p"]["bytes"].as_u64(), Some(25_920_000));
     }
     #[test]
     fn playlist_estimates_are_based_on_all_durations_and_marked_approximate() {
