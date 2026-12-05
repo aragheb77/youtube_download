@@ -485,35 +485,53 @@ fn size_from_format(f: &Value, duration: f64) -> Option<f64> {
 fn estimate_sizes(info: &Value, entries: &[Value]) -> Value {
     let formats = info.get("formats").and_then(Value::as_array).cloned().unwrap_or_default();
     let duration = info.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
-    let mut sizes = serde_json::Map::new();
-    for (label, cap, fallback) in [("Best", 4320_i64, 5500.0), ("1080p",1080,5000.0),("720p",720,2800.0),("480p",480,1400.0),("360p",360,800.0)] {
-        let mut candidates: Vec<&Value> = formats.iter().filter(|f| {
-            let vc = f.get("vcodec").and_then(Value::as_str).unwrap_or("none");
-            let h = f.get("height").and_then(Value::as_i64).unwrap_or(0);
-            vc != "none" && h > 0 && h <= cap
-        }).collect();
-        candidates.sort_by_key(|f| f.get("height").and_then(Value::as_i64).unwrap_or(0));
-        let selected = candidates.last().copied();
-        // Size estimates should use the same H.264/MP4 quality family preferred by
-    // the download selector where available, not a higher-bitrate VP9/AV1 stream.
-    let video_bitrate = selected.and_then(|f| f.get("tbr").and_then(Value::as_f64)).unwrap_or(fallback);
-        let selected_is_video_only = selected.is_some_and(|f| f.get("acodec").and_then(Value::as_str).unwrap_or("none") == "none");
-        let audio_bitrate = formats.iter().filter(|f| {
-            f.get("vcodec").and_then(Value::as_str).unwrap_or("none") == "none"
-                && f.get("acodec").and_then(Value::as_str).unwrap_or("none") != "none"
-        }).filter_map(|f| f.get("abr").and_then(Value::as_f64)).max_by(|a,b| a.total_cmp(b)).unwrap_or(160.0);
-        let bitrate = video_bitrate + if selected_is_video_only { audio_bitrate } else { 0.0 };
-        let total_duration: f64 = if entries.is_empty() { duration } else {
-            entries.iter().map(|e| e.get("duration").and_then(Value::as_f64).unwrap_or(0.0)).sum()
-        };
-        let bytes = if total_duration > 0.0 { total_duration * bitrate * 1000.0 / 8.0 } else {
-            selected.and_then(|f| size_from_format(f, duration)).unwrap_or(0.0)
-        };
-        sizes.insert(label.to_string(), json!({"bytes": bytes as u64, "approximate": true}));
-    }
     let total_duration: f64 = if entries.is_empty() { duration } else {
-        entries.iter().map(|e| e.get("duration").and_then(Value::as_f64).unwrap_or(0.0)).sum()
+        entries.iter().map(|entry| entry.get("duration").and_then(Value::as_f64).unwrap_or(0.0)).sum()
     };
+    let mut heights: Vec<i64> = formats.iter()
+        .filter(|format| format.get("vcodec").and_then(Value::as_str).is_some_and(|codec| codec != "none"))
+        .filter_map(|format| format.get("height").and_then(Value::as_i64))
+        .filter(|height| *height > 0).collect();
+    heights.sort_unstable();
+    heights.dedup();
+    let mut profiles: Vec<(String, i64, f64)> = vec![("Best".to_string(), 4320, 4500.0)];
+    profiles.extend(heights.into_iter().map(|height| {
+        let fallback = match height {
+            0..=360 => 700.0,
+            361..=480 => 1000.0,
+            481..=720 => 1800.0,
+            721..=1080 => 3200.0,
+            _ => 4500.0,
+        };
+        (format!("{height}p"), height, fallback)
+    }));
+    let mut sizes = serde_json::Map::new();
+    for (label, cap, fallback) in profiles {
+        let mut candidates: Vec<&Value> = formats.iter().filter(|format| {
+            let codec = format.get("vcodec").and_then(Value::as_str).unwrap_or("none");
+            let height = format.get("height").and_then(Value::as_i64).unwrap_or(0);
+            codec != "none" && height > 0 && height <= cap
+        }).collect();
+        let compatible: Vec<&Value> = candidates.iter().copied().filter(|format| {
+            format.get("ext").and_then(Value::as_str) == Some("mp4")
+                && format.get("vcodec").and_then(Value::as_str).is_some_and(|codec| codec.starts_with("avc1"))
+        }).collect();
+        if !compatible.is_empty() { candidates = compatible; }
+        candidates.sort_by_key(|format| format.get("height").and_then(Value::as_i64).unwrap_or(0));
+        let selected = candidates.last().copied();
+        let video_bitrate = selected.and_then(|format| format.get("tbr").and_then(Value::as_f64)).unwrap_or(fallback);
+        let video_only = selected.is_some_and(|format| format.get("acodec").and_then(Value::as_str).unwrap_or("none") == "none");
+        let audio_bitrate = formats.iter().filter(|format| {
+            format.get("vcodec").and_then(Value::as_str).unwrap_or("none") == "none"
+                && format.get("acodec").and_then(Value::as_str).unwrap_or("none").starts_with("mp4a")
+        }).filter_map(|format| format.get("abr").and_then(Value::as_f64))
+            .max_by(|a,b| a.total_cmp(b)).unwrap_or(160.0);
+        let bitrate = video_bitrate + if video_only { audio_bitrate } else { 0.0 };
+        let bytes = if total_duration > 0.0 { total_duration * bitrate * 1000.0 / 8.0 } else {
+            selected.and_then(|format| size_from_format(format, duration)).unwrap_or(0.0)
+        };
+        sizes.insert(label, json!({"bytes": bytes as u64, "approximate": true}));
+    }
     sizes.insert("MP3".into(), json!({"bytes": (total_duration * 192000.0 / 8.0) as u64, "approximate": true}));
     Value::Object(sizes)
 }
@@ -645,7 +663,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         cmd.arg("--playlist-items").arg(selected_indices.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
     } else { cmd.arg("--no-playlist"); }
     if chapters_mode {
-        let _ = app.emit("download-progress", json!({"percent":0.0,"progressKnown":false,"speed":"","eta":"","downloadedBytes":0,"completedChapters":0,"totalChapters":selected_chapters.len(),"stage":format!("Downloading 0 / {} selected chapters",selected_chapters.len())}));
+        let _ = app.emit("download-progress", json!({"percent":0.0,"progressKnown":false,"speed":"","eta":"","downloadedBytes":0,"completedChapters":0,"totalChapters":selected_chapters.len(),"stage":format!("Downloading Chapter 1 of {}; 0 completed",selected_chapters.len())}));
         // One yt-dlp session downloads all requested ranges and uses autonumber
         // to create separate temporary files. This avoids re-extracting the
         // same YouTube metadata once for every chapter.
@@ -659,9 +677,9 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     cmd.arg(&request.url);
     let initial_stage = if chapters_mode { format!("Downloading {} selected chapter(s); section progress may be limited by YouTube", selected_chapters.len()) }
         else if has_partial_range { "Downloading selected time range; section progress may be limited by YouTube".to_string() }
-        else if playlist { format!("Downloading {} selected playlist item(s)", request.selected_playlist_items.len()) }
+        else if playlist { format!("Downloading 1 of {} selected playlist items", request.selected_playlist_items.len()) }
         else { "Downloading media".to_string() };
-    let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":initial_stage}));
+    let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":initial_stage,"currentItem":if playlist {1} else {0},"totalItems":if playlist {request.selected_playlist_items.len()} else {0}}));
     let run_result = run_ytdlp_command(&app, &state, cmd, selected_chapters.len(), staged_output.clone()).await;
     let (success, error_lines) = match run_result {
         Ok(result) => result,
