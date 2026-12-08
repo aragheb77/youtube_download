@@ -912,11 +912,17 @@ fn explorer_select_argument(path: &PathBuf) -> String {
     format!("/select,{}", path.display())
 }
 fn original_caption_language(info: &Value) -> Option<String> {
-    let source = info.get("language").and_then(Value::as_str)?;
-    let base = source.split(['-', '.']).next().unwrap_or(source);
     let subtitle_maps = [info.get("subtitles"), info.get("automatic_captions")];
+    if let Some(source) = info.get("language").and_then(Value::as_str) {
+        let base = source.split(['-', '.']).next().unwrap_or(source);
+        if let Some(language) = subtitle_maps.iter().flatten().find_map(|map| map.as_object().and_then(|tracks| {
+            tracks.keys().find(|key| key.as_str() == source || key.as_str() == base || key.starts_with(&format!("{base}-")) || key.starts_with(&format!("{base}."))).cloned()
+        })) { return Some(language); }
+    }
+    // YouTube often marks the source-language track with an `-orig` suffix even
+    // when the extractor cannot determine the video's language metadata.
     subtitle_maps.iter().flatten().find_map(|map| map.as_object().and_then(|tracks| {
-        tracks.keys().find(|key| key.as_str() == source || key.as_str() == base || key.starts_with(&format!("{base}-")) || key.starts_with(&format!("{base}."))).cloned()
+        tracks.keys().find(|key| key.ends_with("-orig") || key.ends_with(".orig")).cloned()
     }))
 }
 #[tauri::command]
@@ -1010,6 +1016,11 @@ mod tests {
     #[test]
     fn original_caption_language_prefers_metadata_language_and_matches_region_tags() {
         let info = json!({"language":"en-US","subtitles":{"fr":[{}],"en-orig":[{}]},"automatic_captions":{"es":[{}]}});
+        assert_eq!(original_caption_language(&info).as_deref(), Some("en-orig"));
+    }
+    #[test]
+    fn original_caption_language_detects_original_track_when_source_metadata_is_missing() {
+        let info = json!({"automatic_captions":{"de":[{}],"en-orig":[{}]}});
         assert_eq!(original_caption_language(&info).as_deref(), Some("en-orig"));
     }
     #[test]
