@@ -912,14 +912,12 @@ fn explorer_select_argument(path: &PathBuf) -> String {
     format!("/select,{}", path.display())
 }
 fn original_caption_language(info: &Value) -> Option<String> {
-    let source = info.get("language").and_then(Value::as_str).map(str::to_string);
+    let source = info.get("language").and_then(Value::as_str)?;
+    let base = source.split(['-', '.']).next().unwrap_or(source);
     let subtitle_maps = [info.get("subtitles"), info.get("automatic_captions")];
-    if let Some(language) = source {
-        if subtitle_maps.iter().flatten().any(|map| map.as_object().is_some_and(|tracks| tracks.keys().any(|key| key == &language || key.starts_with(&format!("{language}-")) || key.starts_with(&format!("{language}."))))) {
-            return Some(language);
-        }
-    }
-    subtitle_maps.iter().flatten().find_map(|map| map.as_object().and_then(|tracks| tracks.keys().find(|key| !key.contains("live_chat")).cloned()))
+    subtitle_maps.iter().flatten().find_map(|map| map.as_object().and_then(|tracks| {
+        tracks.keys().find(|key| key.as_str() == source || key.as_str() == base || key.starts_with(&format!("{base}-")) || key.starts_with(&format!("{base}."))).cloned()
+    }))
 }
 #[tauri::command]
 async fn download_captions(app: AppHandle, url: String, folder: String) -> Result<Vec<String>, String> {
@@ -930,7 +928,9 @@ async fn download_captions(app: AppHandle, url: String, folder: String) -> Resul
     let deno = tool_path(&app, "deno.exe")?;
     let output = PathBuf::from(folder);
     tokio::fs::create_dir_all(&output).await.map_err(|e| format!("Cannot create caption folder: {e}"))?;
-    let template = output.join("%(title).150B.%(ext)s");
+    let staging = output.join(format!(".clipnest-captions-{}", std::process::id()));
+    tokio::fs::create_dir_all(&staging).await.map_err(|e| format!("Cannot create caption staging folder: {e}"))?;
+    let template = staging.join("%(title).150B.%(ext)s");
     let mut cmd = Command::new(exe);
     hide_console(&mut cmd);
     cmd.args(["--no-warnings", "--encoding", "UTF-8", "--skip-download", "--write-subs", "--write-auto-subs", "--sub-format", "vtt/best", "--convert-subs", "srt", "--sub-langs"])
@@ -941,13 +941,21 @@ async fn download_captions(app: AppHandle, url: String, folder: String) -> Resul
     cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
     let result = timeout(Duration::from_secs(300), cmd.output()).await.map_err(|_| "Caption download timed out after 5 minutes.".to_string())?.map_err(|e| format!("Could not start caption downloader: {e}"))?;
     if !result.status.success() { return Err(String::from_utf8_lossy(&result.stderr).trim().to_string()); }
-    let mut captions = Vec::new();
-    for entry in std::fs::read_dir(&output).map_err(|e| e.to_string())? {
+    let mut staged_captions = Vec::new();
+    for entry in std::fs::read_dir(&staging).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
-        if path.is_file() && matches!(path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(), "srt" | "vtt" | "ass" | "lrc") { captions.push(path.to_string_lossy().to_string()); }
+        if path.is_file() && matches!(path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(), "srt" | "vtt" | "ass" | "lrc") { staged_captions.push(path); }
     }
-    if captions.is_empty() { return Err(format!("No original-language captions were available ({language}).")); }
-    captions.sort();
+    if staged_captions.is_empty() { let _ = tokio::fs::remove_dir_all(&staging).await; return Err(format!("No original-language captions were available ({language}).")); }
+    staged_captions.sort();
+    let mut captions = Vec::new();
+    for staged in staged_captions {
+        let name = staged.file_name().ok_or("Caption output filename was missing")?;
+        let destination = unique_output_path(output.join(name));
+        tokio::fs::rename(&staged, &destination).await.map_err(|e| format!("Could not save caption file: {e}"))?;
+        captions.push(destination.to_string_lossy().to_string());
+    }
+    let _ = tokio::fs::remove_dir_all(&staging).await;
     Ok(captions)
 }
 #[tauri::command]
@@ -998,6 +1006,15 @@ mod tests {
         assert_eq!(tokio::fs::read(&destination).await.unwrap().as_slice(), b"verified");
         assert!(!tokio::fs::try_exists(&root.join("tool.exe.backup")).await.unwrap());
         let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+    #[test]
+    fn original_caption_language_prefers_metadata_language_and_matches_region_tags() {
+        let info = json!({"language":"en-US","subtitles":{"fr":[{}],"en-orig":[{}]},"automatic_captions":{"es":[{}]}});
+        assert_eq!(original_caption_language(&info).as_deref(), Some("en-orig"));
+    }
+    #[test]
+    fn original_caption_language_returns_none_when_no_tracks_exist() {
+        assert_eq!(original_caption_language(&json!({"language":"en"})), None);
     }
     #[test]
     fn partial_filename_time_labels_are_human_readable() {
