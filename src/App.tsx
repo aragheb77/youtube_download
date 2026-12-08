@@ -37,8 +37,6 @@ export default function App() {
   queueItemsRef.current=queueItems;
   const text=t[lang], rtl=lang==="ar";
   const sizeMap=preview?.sizes||{};
-  const partialSelectedDuration=partialEnabled&&preview?.duration?(sectionMode==="range"&&partialRangeComplete?Math.max(0,partialEndSeconds-partialStartSeconds):sectionMode==="chapters"?(preview.chapters||[]).filter(c=>selectedChapters.includes(c.index)).reduce((sum,c)=>sum+Math.max(0,c.end_seconds-c.start_seconds),0):0):0;
-  const partialEstimateRatio=preview?.duration&&partialSelectedDuration>0?Math.min(1,partialSelectedDuration/preview.duration):1;
   const isFinalizing=/combining audio and video|preparing your audio file|finishing video file|preparing your file|validating downloaded media/i.test(progressStage);
   const qualityOptions=preview?.qualities?.length?preview.qualities.map(id=>({id,label:id==="Best"?"Best available":id==="MP3"?"MP3 audio":id})):[];
   const parseTime=(value:string)=>{if(!/^\d{2}:\d{2}:\d{2}$/.test(value))return NaN;const [h,m,sec]=value.split(":").map(Number);if(m>59||sec>59)return NaN;return h*3600+m*60+sec;};
@@ -52,6 +50,9 @@ export default function App() {
   const partialRangeValid=!partialEnabled||sectionMode==="chapters"||(partialRangeComplete
     &&partialEndSeconds>partialStartSeconds
     &&(!preview?.duration||partialEndSeconds<=preview.duration));
+  // Derive partial estimates only after parsing and validating the selected range.
+  const partialSelectedDuration=partialEnabled&&preview?.duration?(sectionMode==="range"&&partialRangeComplete?Math.max(0,partialEndSeconds-partialStartSeconds):sectionMode==="chapters"?(preview.chapters||[]).filter(c=>selectedChapters.includes(c.index)).reduce((sum,c)=>sum+Math.max(0,c.end_seconds-c.start_seconds),0):0):0;
+  const partialEstimateRatio=preview?.duration&&partialSelectedDuration>0?Math.min(1,partialSelectedDuration/preview.duration):1;
   const validUrl=/^https:\/\/(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(url.trim());
   useEffect(()=>{ document.documentElement.dataset.theme=theme; localStorage.setItem("clipnest-theme",theme); },[theme]);
   useEffect(()=>{localStorage.setItem("clipnest-ui-scale",String(uiScale));localStorage.setItem("clipnest-accent",accentColor);localStorage.setItem("clipnest-background",backgroundColor);localStorage.setItem("clipnest-text",textColor);localStorage.setItem("clipnest-control",controlColor);localStorage.setItem("clipnest-surface",surfaceColor);localStorage.setItem("clipnest-border",borderColor);localStorage.setItem("clipnest-font-family",fontFamily);},[uiScale,accentColor,backgroundColor,textColor,controlColor,surfaceColor,borderColor,fontFamily]);
