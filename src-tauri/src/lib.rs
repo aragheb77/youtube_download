@@ -341,6 +341,13 @@ fn youtube_id_from_url(url: &str) -> String {
     }
     "video".to_string()
 }
+fn format_time_label(seconds: f64) -> String {
+    let total = seconds.max(0.0).floor() as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    format!("{hours:02}.{minutes:02}.{seconds:02}")
+}
 fn safe_filename_component(value: &str, max_chars: usize) -> String {
     let cleaned: String = value.chars().map(|ch| if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '-' } else { ch }).collect();
     let trimmed = cleaned.trim().trim_matches('.');
@@ -638,9 +645,9 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         "%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s"
     } else { "%(title).150B [%(id)s].%(ext)s" };
     let output_template = if has_partial_range && !playlist && !chapters_mode {
-        let start_label = request.start_seconds.unwrap_or(0.0) as u64;
-        let end_label = request.end_seconds.unwrap_or(0.0) as u64;
-        format!("%(title).130B - section {}-{} [%(id)s].%(ext)s", start_label, end_label)
+        let start_label = format_time_label(request.start_seconds.unwrap_or(0.0));
+        let end_label = format_time_label(request.end_seconds.unwrap_or(0.0));
+        format!("%(title).130B - [{} - {}] [%(id)s].%(ext)s", start_label, end_label)
     } else { base_template.to_string() };
     let temp_folder = folder.join(format!(".clipnest-temp-{}", std::process::id()));
     let staged_output = temp_folder.join("output");
@@ -866,6 +873,12 @@ fn emit_output(app: &AppHandle, line: &str) {
             return;
         }
     }
+    if line.contains("[Merger]") || line.contains("[ffmpeg]") || line.contains("[ExtractAudio]") || line.contains("[VideoRemuxer]") {
+        let stage = if line.contains("[ExtractAudio]") { "Preparing your audio file" }
+            else if line.contains("[VideoRemuxer]") { "Finishing video file" }
+            else { "Combining audio and video" };
+        let _ = app.emit("download-progress", json!({"percent":94.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"stage":stage}));
+    }
     if let Some(index) = line.find("__CLIPNEST_PROGRESS__") {
         let data = &line[index + "__CLIPNEST_PROGRESS__".len()..];
         let p: Vec<&str> = data.split('|').collect();
@@ -876,7 +889,7 @@ fn emit_output(app: &AppHandle, line: &str) {
         let known = percent > 0.0 || total > 0 || estimated > 0;
         let actual_percent = if total > 0 { downloaded as f64 * 100.0 / total as f64 } else if estimated > 0 { downloaded as f64 * 100.0 / estimated as f64 } else { percent };
         let _ = app.emit("download-progress", json!({
-            "percent": actual_percent.clamp(0.0, 100.0), "progressKnown": known,
+            "percent": actual_percent.clamp(0.0, 94.0), "progressKnown": known, "stage": if actual_percent >= 100.0 { "Preparing your file" } else { "Downloading media" },
             "speed": p.get(1).unwrap_or(&"").trim(), "eta": p.get(2).unwrap_or(&"").trim(),
             "downloadedBytes": downloaded, "stage": "Downloading media"
         }));
@@ -898,6 +911,45 @@ async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> 
 fn explorer_select_argument(path: &PathBuf) -> String {
     format!("/select,{}", path.display())
 }
+fn original_caption_language(info: &Value) -> Option<String> {
+    let source = info.get("language").and_then(Value::as_str).map(str::to_string);
+    let subtitle_maps = [info.get("subtitles"), info.get("automatic_captions")];
+    if let Some(language) = source {
+        if subtitle_maps.iter().flatten().any(|map| map.as_object().is_some_and(|tracks| tracks.keys().any(|key| key == &language || key.starts_with(&format!("{language}-")) || key.starts_with(&format!("{language}."))))) {
+            return Some(language);
+        }
+    }
+    subtitle_maps.iter().flatten().find_map(|map| map.as_object().and_then(|tracks| tracks.keys().find(|key| !key.contains("live_chat")).cloned()))
+}
+#[tauri::command]
+async fn download_captions(app: AppHandle, url: String, folder: String) -> Result<Vec<String>, String> {
+    validate_url(&url)?;
+    let metadata = json_from_yt(&app, &url, false).await?;
+    let language = original_caption_language(&metadata).ok_or("This video does not provide captions or a transcript in an identifiable source language.")?;
+    let exe = tool_path(&app, "yt-dlp.exe")?;
+    let deno = tool_path(&app, "deno.exe")?;
+    let output = PathBuf::from(folder);
+    tokio::fs::create_dir_all(&output).await.map_err(|e| format!("Cannot create caption folder: {e}"))?;
+    let template = output.join("%(title).150B.%(ext)s");
+    let mut cmd = Command::new(exe);
+    hide_console(&mut cmd);
+    cmd.args(["--no-warnings", "--encoding", "UTF-8", "--skip-download", "--write-subs", "--write-auto-subs", "--sub-format", "vtt/best", "--convert-subs", "srt", "--sub-langs"])
+        .arg(format!("{language}.*"))
+        .arg("--output").arg(template)
+        .arg("--js-runtimes").arg(format!("deno:{}", deno.display()))
+        .arg("--remote-components").arg("ejs:github").arg("--no-playlist").arg(&url);
+    cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+    let result = timeout(Duration::from_secs(300), cmd.output()).await.map_err(|_| "Caption download timed out after 5 minutes.".to_string())?.map_err(|e| format!("Could not start caption downloader: {e}"))?;
+    if !result.status.success() { return Err(String::from_utf8_lossy(&result.stderr).trim().to_string()); }
+    let mut captions = Vec::new();
+    for entry in std::fs::read_dir(&output).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_file() && matches!(path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(), "srt" | "vtt" | "ass" | "lrc") { captions.push(path.to_string_lossy().to_string()); }
+    }
+    if captions.is_empty() { return Err(format!("No original-language captions were available ({language}).")); }
+    captions.sort();
+    Ok(captions)
+}
 #[tauri::command]
 fn reveal_path(path: String) -> Result<(), String> {
     let p = PathBuf::from(path);
@@ -912,7 +964,7 @@ fn reveal_path(path: String) -> Result<(), String> {
 }
 pub fn run() {
     tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).manage(DownloadState::default()).manage(MetadataCache::default())
-        .invoke_handler(tauri::generate_handler![preview, download, cancel_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
+        .invoke_handler(tauri::generate_handler![preview, download, download_captions, cancel_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
         .run(tauri::generate_context!()).expect("error while running ClipNest");
 }
 
@@ -946,6 +998,12 @@ mod tests {
         assert_eq!(tokio::fs::read(&destination).await.unwrap().as_slice(), b"verified");
         assert!(!tokio::fs::try_exists(&root.join("tool.exe.backup")).await.unwrap());
         let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+    #[test]
+    fn partial_filename_time_labels_are_human_readable() {
+        assert_eq!(format_time_label(3583.0), "00.59.43");
+        assert_eq!(format_time_label(7122.0), "01.58.42");
+        assert_eq!(format_time_label(3661.9), "01.01.01");
     }
     #[test]
     fn section_duration_validation_rejects_full_source_and_empty_outputs() {
