@@ -925,8 +925,32 @@ fn original_caption_language(info: &Value) -> Option<String> {
         tracks.keys().find(|key| key.ends_with("-orig") || key.ends_with(".orig")).cloned()
     }))
 }
+fn captions_to_text(source: &str, include_timestamps: bool) -> String {
+    let normalized = source.replace("\\r\\n", "\\n").replace('\\r', "\\n");
+    let mut output = Vec::new();
+    for block in normalized.split("\\n\\n") {
+        let lines: Vec<&str> = block.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        if lines.is_empty() || lines[0].starts_with("WEBVTT") { continue; }
+        let timestamp_index = lines.iter().position(|line| line.contains("-->"));
+        let text_start = timestamp_index.map(|index| index + 1).unwrap_or_else(|| if lines[0].chars().all(|ch| ch.is_ascii_digit()) { 1 } else { 0 });
+        let text = lines.iter().skip(text_start).map(|line| {
+            line.replace("<i>", "").replace("</i>", "").replace("<b>", "").replace("</b>", "")
+                .replace("<u>", "").replace("</u>", "").replace("&amp;", "&").replace("&lt;", "<")
+                .replace("&gt;", ">").replace("&quot;", "\\"").replace("&#39;", "'")
+        }).collect::<Vec<_>>().join(" ");
+        if text.trim().is_empty() { continue; }
+        if include_timestamps {
+            if let Some(time) = timestamp_index.and_then(|index| lines.get(index)) {
+                output.push(format!("[{}] {}", time.replace(',', "."), text.trim()));
+                continue;
+            }
+        }
+        output.push(text.trim().to_string());
+    }
+    output.join("\\n") + if output.is_empty() { "" } else { "\\n" }
+}
 #[tauri::command]
-async fn download_captions(app: AppHandle, url: String, folder: String) -> Result<Vec<String>, String> {
+async fn download_captions(app: AppHandle, url: String, folder: String, timestamps: bool) -> Result<Vec<String>, String> {
     validate_url(&url)?;
     let metadata = json_from_yt(&app, &url, false).await?;
     let language = original_caption_language(&metadata).ok_or("This video does not provide captions or a transcript in an identifiable source language.")?;
@@ -946,20 +970,34 @@ async fn download_captions(app: AppHandle, url: String, folder: String) -> Resul
         .arg("--remote-components").arg("ejs:github").arg("--no-playlist").arg(&url);
     cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
     let result = timeout(Duration::from_secs(300), cmd.output()).await.map_err(|_| "Caption download timed out after 5 minutes.".to_string())?.map_err(|e| format!("Could not start caption downloader: {e}"))?;
-    if !result.status.success() { return Err(String::from_utf8_lossy(&result.stderr).trim().to_string()); }
+    let command_error = String::from_utf8_lossy(&result.stderr).trim().to_string();
+    // yt-dlp can report a late subtitle HTTP 429 even after writing the caption
+    // successfully. Inspect staged outputs before treating a nonzero exit as failure.
     let mut staged_captions = Vec::new();
     for entry in std::fs::read_dir(&staging).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         if path.is_file() && matches!(path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(), "srt" | "vtt" | "ass" | "lrc") { staged_captions.push(path); }
     }
-    if staged_captions.is_empty() { let _ = tokio::fs::remove_dir_all(&staging).await; return Err(format!("No original-language captions were available ({language}).")); }
+    if staged_captions.is_empty() {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err(if !result.status.success() && !command_error.is_empty() { command_error }
+            else { format!("No original-language captions were available ({language}).") });
+    }
     staged_captions.sort();
     let mut captions = Vec::new();
     for staged in staged_captions {
-        let name = staged.file_name().ok_or("Caption output filename was missing")?;
-        let destination = unique_output_path(output.join(name));
-        tokio::fs::rename(&staged, &destination).await.map_err(|e| format!("Could not save caption file: {e}"))?;
+        let content = tokio::fs::read_to_string(&staged).await.map_err(|e| format!("Could not read downloaded captions: {e}"))?;
+        let transcript = captions_to_text(&content, timestamps);
+        if transcript.trim().is_empty() { continue; }
+        let stem = staged.file_stem().and_then(|name| name.to_str()).unwrap_or("transcript");
+        let destination = unique_output_path(output.join(format!("{stem}.txt")));
+        tokio::fs::write(&destination, transcript).await.map_err(|e| format!("Could not save transcript text: {e}"))?;
         captions.push(destination.to_string_lossy().to_string());
+    }
+    if captions.is_empty() {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err(if !result.status.success() && !command_error.is_empty() { command_error }
+            else { format!("Caption download returned files, but no readable transcript text was found ({language}).") });
     }
     let _ = tokio::fs::remove_dir_all(&staging).await;
     Ok(captions)
@@ -985,6 +1023,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transcript_text_removes_timestamps_by_default_and_can_keep_them() {
+        let source = "1\\n00:00:01,200 --> 00:00:03,400\\nHello <i>world</i> &amp; everyone\\n\\n2\\n00:00:04,000 --> 00:00:05,000\\nSecond line\\n";
+        assert_eq!(captions_to_text(source, false), "Hello world & everyone\\nSecond line\\n");
+        assert_eq!(captions_to_text(source, true), "[00:00:01.200 --> 00:00:03.400] Hello world & everyone\\n[00:00:04.000 --> 00:00:05.000] Second line\\n");
+    }
     #[tokio::test]
     async fn atomic_replace_restores_previous_file_when_activation_fails() {
         let root = std::env::temp_dir().join(format!("clipnest-atomic-rollback-{}", std::process::id()));
