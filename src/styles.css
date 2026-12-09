@@ -232,3 +232,8 @@
 .caption-timestamp-option{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px;cursor:pointer}
 .caption-timestamp-option input{accent-color:var(--control-color);width:14px;height:14px;margin:0}
 [data-theme="light"] .queue-finished-message{background:#ecfdf5;border-color:#a7f3d0;color:#047857}
+
+.caption-result.success{display:flex;align-items:center;gap:8px;margin-top:8px;padding:10px 12px;border:1px solid rgba(64,190,145,.32);border-radius:10px;background:rgba(41,153,115,.10);color:#52cba1;font-size:11px;font-weight:700;text-align:left}
+.caption-result.success:hover{border-color:rgba(64,190,145,.6);background:rgba(41,153,115,.16)}
+.queue-cancelled{opacity:.72;border-color:rgba(123,151,194,.24)}
+[data-theme="light"] .caption-result.success{background:#ecfdf5;border-color:#a7f3d0;color:#047857}
