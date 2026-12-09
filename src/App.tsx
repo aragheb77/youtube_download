@@ -112,6 +112,11 @@ export default function App() {
     const item:QueueItem={id:`q-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,title:mode==="playlist"?(preview.playlist_title||preview.title)+` · ${selectedPlaylistItems.length} videos`:preview.title,url:url.trim(),quality,size,request,status:"waiting",percent:0,stage:text.queueWait,bytes:0};
     const nextItems=[...queueItemsRef.current,item];queueItemsRef.current=nextItems;setQueueItems(nextItems);setPreviewError("");setDownloadSuccess(false);return true;
   }
+  function updateQueueItem(id:string,patch:Partial<QueueItem>){
+    const next=queueItemsRef.current.map(item=>item.id===id?{...item,...patch}:item);
+    queueItemsRef.current=next;
+    setQueueItems(next);
+  }
   async function startQueue(){
     if(queueRunningRef.current||busy)return;
     setQueueFinishedMessage("");
@@ -121,13 +126,13 @@ export default function App() {
         const next=queueItemsRef.current.find(item=>item.status==="waiting");
         if(!next)break;
         queueCurrentIdRef.current=next.id;
-        setQueueItems(items=>items.map(item=>item.id===next.id?{...item,status:"downloading",percent:0,stage:text.queueActive,error:undefined}:item));
+        updateQueueItem(next.id,{status:"downloading",percent:0,stage:text.queueActive,error:undefined});
         try{
           await invoke<string[]>("download",{request:next.request});
-          setQueueItems(items=>items.map(item=>item.id===next.id?{...item,status:"completed",percent:100,stage:text.queueDone}:item));
+          updateQueueItem(next.id,{status:"completed",percent:100,stage:text.queueDone});
         }catch(error){
           const message=String(error);
-          setQueueItems(items=>items.map(item=>item.id===next.id?{...item,status:"failed",stage:text.queueFailed,error:message}:item));
+          updateQueueItem(next.id,{status:"failed",stage:text.queueFailed,error:message});
         }finally{queueCurrentIdRef.current=null;}
       }
     }finally{
