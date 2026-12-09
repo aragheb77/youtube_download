@@ -32,8 +32,8 @@ export default function App() {
   const [toolsReady,setToolsReady]=useState<boolean|null>(null), [toolsBusy,setToolsBusy]=useState(false), [toolsProgress,setToolsProgress]=useState(0), [toolsStage,setToolsStage]=useState(""), [toolsError,setToolsError]=useState("");
   const [completed,setCompleted]=useState(false), [downloadSuccess,setDownloadSuccess]=useState(false), [completedFolder,setCompletedFolder]=useState(""), [completedFile,setCompletedFile]=useState("");
   const [captionsBusy,setCaptionsBusy]=useState(false), [captionsError,setCaptionsError]=useState(""), [captionsSavedFile,setCaptionsSavedFile]=useState(""), [captionTimestamps,setCaptionTimestamps]=useState(false);
-  const [queueItems,setQueueItems]=useState<QueueItem[]>([]),[queueRunning,setQueueRunning]=useState(false),[queuePaused,setQueuePaused]=useState(false),[queueFinishedMessage,setQueueFinishedMessage]=useState("");
-  const queueItemsRef=useRef<QueueItem[]>([]),queueRunningRef=useRef(false),queuePausedRef=useRef(false),queueCurrentIdRef=useRef<string|null>(null),queuePauseRequestedRef=useRef<string|null>(null),queueCancelRequestedRef=useRef<string|null>(null),queueTouchRef=useRef<{id:string;x:number}|null>(null),captionRequestRef=useRef(0);
+  const [queueItems,setQueueItems]=useState<QueueItem[]>([]),[queueRunning,setQueueRunning]=useState(false),[queueFinishedMessage,setQueueFinishedMessage]=useState("");
+  const queueItemsRef=useRef<QueueItem[]>([]),queueRunningRef=useRef(false),queueCurrentIdRef=useRef<string|null>(null),queuePauseRequestedRef=useRef<string|null>(null),queueCancelRequestedRef=useRef<string|null>(null),queueTouchRef=useRef<{id:string;x:number}|null>(null),captionRequestRef=useRef(0);
   queueItemsRef.current=queueItems;
   const text=t[lang], rtl=lang==="ar";
   const sizeMap=preview?.sizes||{};
@@ -120,7 +120,7 @@ export default function App() {
   async function startQueue(){
     if(queueRunningRef.current||busy)return;
     setQueueFinishedMessage("");
-    queuePausedRef.current=false;setQueuePaused(false);queueRunningRef.current=true;setQueueRunning(true);
+    queueRunningRef.current=true;setQueueRunning(true);
     try{
       while(true){
         const next=queueItemsRef.current.find(item=>item.status==="waiting");
@@ -144,9 +144,8 @@ export default function App() {
         }finally{queueCurrentIdRef.current=null;}
       }
     }finally{
-      queueRunningRef.current=false;setQueueRunning(false);setQueuePaused(queuePausedRef.current);
-      if(queuePausedRef.current){setQueueFinishedMessage(lang==="ar"?"تم إيقاف القائمة مؤقتًا.":"Queue paused.");}
-      else {
+      queueRunningRef.current=false;setQueueRunning(false);
+      {
         const snapshot=queueItemsRef.current;
         const done=snapshot.filter(item=>item.status==="completed").length;
         const failed=snapshot.filter(item=>item.status==="failed").length;
