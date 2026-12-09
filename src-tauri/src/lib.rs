@@ -965,8 +965,9 @@ async fn download_captions(app: AppHandle, url: String, folder: String, timestam
     let template = staging.join("%(title).150B.%(ext)s");
     let mut cmd = Command::new(exe);
     hide_console(&mut cmd);
-    cmd.args(["--no-warnings", "--encoding", "UTF-8", "--skip-download", "--write-subs", "--write-auto-subs", "--sub-format", "vtt/best", "--convert-subs", "srt", "--sub-langs"])
-        .arg(format!("{language}.*"))
+    cmd.args(["--no-warnings", "--encoding", "UTF-8", "--skip-download", "--sub-format", "vtt/best", "--convert-subs", "srt", "--sub-langs"])
+        .arg(&language)
+        .arg(if metadata.get("subtitles").and_then(Value::as_object).map(|tracks| tracks.contains_key(&language)).unwrap_or(false) { "--write-subs" } else { "--write-auto-subs" })
         .arg("--output").arg(template)
         .arg("--js-runtimes").arg(format!("deno:{}", deno.display()))
         .arg("--remote-components").arg("ejs:github").arg("--no-playlist").arg(&url);
@@ -985,7 +986,8 @@ async fn download_captions(app: AppHandle, url: String, folder: String, timestam
         return Err(if !result.status.success() && !command_error.is_empty() { command_error }
             else { format!("No original-language captions were available ({language}).") });
     }
-    staged_captions.sort();
+    staged_captions.sort_by_key(|path| if path.extension().and_then(|e| e.to_str()).map(|ext| ext.eq_ignore_ascii_case("srt")).unwrap_or(false) { 0 } else { 1 });
+    staged_captions.truncate(1); // Keep one selected original-language transcript instead of producing duplicate files.
     let mut captions = Vec::new();
     for staged in staged_captions {
         let content = tokio::fs::read_to_string(&staged).await.map_err(|e| format!("Could not read downloaded captions: {e}"))?;
