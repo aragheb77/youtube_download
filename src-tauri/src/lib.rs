@@ -930,6 +930,7 @@ fn original_caption_language(info: &Value) -> Option<String> {
 fn captions_to_text(source: &str, include_timestamps: bool) -> String {
     let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
     let mut output = Vec::new();
+    let mut previous_text: Option<String> = None;
     for block in normalized.split("\n\n") {
         let lines: Vec<&str> = block.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
         if lines.is_empty() || lines[0].starts_with("WEBVTT") { continue; }
@@ -941,13 +942,18 @@ fn captions_to_text(source: &str, include_timestamps: bool) -> String {
                 .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
         }).collect::<Vec<_>>().join(" ");
         if text.trim().is_empty() { continue; }
+        let normalized_text = text.trim().to_string();
+        // YouTube subtitle tracks sometimes repeat an identical adjacent cue.
+        // Keep the first occurrence, while preserving intentional later repeats.
+        if previous_text.as_ref() == Some(&normalized_text) { continue; }
+        previous_text = Some(normalized_text.clone());
         if include_timestamps {
             if let Some(time) = timestamp_index.and_then(|index| lines.get(index)) {
-                output.push(format!("[{}] {}", time.replace(',', "."), text.trim()));
+                output.push(format!("[{}] {}", time.replace(',', "."), normalized_text));
                 continue;
             }
         }
-        output.push(text.trim().to_string());
+        output.push(normalized_text);
     }
     if output.is_empty() { String::new() } else { output.join("\n") + "\n" }
 }
@@ -1044,6 +1050,12 @@ mod tests {
         let source = "1\n00:00:01,200 --> 00:00:03,400\nHello <i>world</i> &amp; everyone\n\n2\n00:00:04,000 --> 00:00:05,000\nSecond line\n";
         assert_eq!(captions_to_text(source, false), "Hello world & everyone\nSecond line\n");
         assert_eq!(captions_to_text(source, true), "[00:00:01.200 --> 00:00:03.400] Hello world & everyone\n[00:00:04.000 --> 00:00:05.000] Second line\n");
+    }
+    #[test]
+    fn transcript_removes_only_adjacent_duplicate_caption_cues() {
+        let source = "1\n00:00:01,000 --> 00:00:02,000\nRepeated line\n\n2\n00:00:02,000 --> 00:00:03,000\nRepeated line\n\n3\n00:00:03,000 --> 00:00:04,000\nDifferent line\n\n4\n00:00:04,000 --> 00:00:05,000\nRepeated line\n";
+        assert_eq!(captions_to_text(source, false), "Repeated line\nDifferent line\nRepeated line\n");
+        assert_eq!(captions_to_text(source, true), "[00:00:01.000 --> 00:00:02.000] Repeated line\n[00:00:03.000 --> 00:00:04.000] Different line\n[00:00:04.000 --> 00:00:05.000] Repeated line\n");
     }
     #[tokio::test]
     async fn atomic_replace_restores_previous_file_when_activation_fails() {
