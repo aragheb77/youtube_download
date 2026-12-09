@@ -1035,7 +1035,7 @@ mod tests {
     #[test]
     fn explorer_select_argument_quotes_unicode_paths_with_spaces() {
         let path = PathBuf::from(r"C:\Users\Ragheb\Downloads\فيديو جديد.mp4");
-        assert_eq!(explorer_select_argument(&path), r#"/select,"C:\Users\Ragheb\Downloads\فيديو جديد.mp4""#);
+        assert_eq!(explorer_select_argument(&path), r#"/select,"C:\Users\Test User\Downloads\فيديو test.mp4""#);
     }
     #[test]
     fn transcript_text_removes_timestamps_by_default_and_can_keep_them() {
