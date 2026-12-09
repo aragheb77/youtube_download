@@ -134,6 +134,9 @@ export default function App() {
           if(queuePauseRequestedRef.current===next.id&&queueItemsRef.current.find(item=>item.id===next.id)?.status==="downloading"){
             updateQueueItem(next.id,{status:"paused",stage:lang==="ar"?"متوقف مؤقتًا":"Paused",error:undefined});
             queuePauseRequestedRef.current=null;
+          }else if(queueCancelRequestedRef.current===next.id){
+            updateQueueItem(next.id,{status:"cancelled",stage:text.queueCancelled,error:undefined});
+            queueCancelRequestedRef.current=null;
           }else{
             const message=String(error);
             updateQueueItem(next.id,{status:"failed",stage:text.queueFailed,error:message});
@@ -168,12 +171,13 @@ export default function App() {
     updateQueueItem(id,{status:"waiting",percent:0,bytes:0,stage:text.queueWait,error:undefined});
     if(!queueRunningRef.current)await startQueue();
   }
-  function pauseQueue(){queuePausedRef.current=true;setQueuePaused(true);}
+  async function cancelQueueItem(id:string){const item=queueItemsRef.current.find(entry=>entry.id===id);if(!item)return;if(item.status==="downloading"&&queueCurrentIdRef.current===id){queueCancelRequestedRef.current=id;try{await invoke("cancel_download");}catch(error){queueCancelRequestedRef.current=null;setPreviewError(String(error));}}else removeQueueItem(id);}
   async function revealQueueItem(item:QueueItem){const target=item.files?.[0];if(!target)return;try{await invoke("reveal_path",{path:target});}catch(error){setPreviewError(String(error));}}
   function removeQueueItem(id:string){if(queueCurrentIdRef.current===id)return;setQueueItems(items=>items.filter(item=>item.id!==id));}
   function retryQueueItem(id:string){setQueueItems(items=>items.map(item=>item.id===id&&item.status==="failed"?{...item,status:"waiting",percent:0,stage:text.queueWait,error:undefined}:item));}
   function moveQueueItem(id:string,delta:number){setQueueItems(items=>{const index=items.findIndex(item=>item.id===id);if(index<0||items[index].status!=="waiting")return items;const target=index+delta;if(target<0||target>=items.length||items[target].status!=="waiting")return items;const next=[...items];[next[index],next[target]]=[next[target],next[index]];return next;});}
-  async function downloadCaptions(){if(!preview||!validUrl||!folder)return;const requestId=++captionRequestRef.current;const requestUrl=url.trim();setCaptionsBusy(true);setCaptionsError("");try{const files=await invoke<string[]>("download_captions",{url:requestUrl,folder,timestamps:captionTimestamps});if(requestId===captionRequestRef.current)setCaptionsError(lang==="ar"?`تم تنزيل ملف الترجمة: ${files[0]}`:`Caption saved: ${files[0]}`);}catch(e){if(requestId===captionRequestRef.current)setCaptionsError(String(e));}finally{if(requestId===captionRequestRef.current)setCaptionsBusy(false);}}
+  async function downloadCaptions(){if(!preview||!validUrl||!folder)return;const requestId=++captionRequestRef.current;const requestUrl=url.trim();setCaptionsBusy(true);setCaptionsError("");setCaptionsSavedFile("");try{const files=await invoke<string[]>("download_captions",{url:requestUrl,folder,timestamps:captionTimestamps});if(!files.length)throw new Error("Caption download completed without returning a file path.");if(requestId===captionRequestRef.current)setCaptionsSavedFile(files[0]);}catch(e){if(requestId===captionRequestRef.current)setCaptionsError(String(e));}finally{if(requestId===captionRequestRef.current)setCaptionsBusy(false);}}
+  async function revealCaptionFile(){if(!captionsSavedFile)return;try{await invoke("reveal_path",{path:captionsSavedFile});}catch(e){setCaptionsError(String(e));setCaptionsSavedFile("");}}
   async function cancel(){if(!window.confirm(text.confirmCancel))return;try{await invoke("cancel_download");}catch(e){setPreviewError(String(e));}}
   async function browse(){try{await invoke("reveal_path",{path:completedFile||completedFolder});setCompleted(false);}catch(e){setPreviewError(String(e));}}
   function changeTheme(next:Theme){const oldBackground=theme==="light"?"#f3f6fb":"#0b1220",oldText=theme==="light"?"#172338":"#edf3ff",oldSurface=theme==="light"?"#ffffff":"#121c2d",oldBorder=theme==="light"?"#e1e8f1":"#26364e";if(backgroundColor===oldBackground)setBackgroundColor(next==="light"?"#f3f6fb":"#0b1220");if(textColor===oldText)setTextColor(next==="light"?"#172338":"#edf3ff");if(surfaceColor===oldSurface)setSurfaceColor(next==="light"?"#ffffff":"#121c2d");if(borderColor===oldBorder)setBorderColor(next==="light"?"#e1e8f1":"#26364e");setTheme(next);}
