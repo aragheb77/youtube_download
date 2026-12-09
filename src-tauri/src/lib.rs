@@ -926,9 +926,9 @@ fn original_caption_language(info: &Value) -> Option<String> {
     }))
 }
 fn captions_to_text(source: &str, include_timestamps: bool) -> String {
-    let normalized = source.replace("\\r\\n", "\\n").replace('\\r', "\\n");
+    let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
     let mut output = Vec::new();
-    for block in normalized.split("\\n\\n") {
+    for block in normalized.split("\n\n") {
         let lines: Vec<&str> = block.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
         if lines.is_empty() || lines[0].starts_with("WEBVTT") { continue; }
         let timestamp_index = lines.iter().position(|line| line.contains("-->"));
@@ -936,7 +936,7 @@ fn captions_to_text(source: &str, include_timestamps: bool) -> String {
         let text = lines.iter().skip(text_start).map(|line| {
             line.replace("<i>", "").replace("</i>", "").replace("<b>", "").replace("</b>", "")
                 .replace("<u>", "").replace("</u>", "").replace("&amp;", "&").replace("&lt;", "<")
-                .replace("&gt;", ">").replace("&quot;", "\\"").replace("&#39;", "'")
+                .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
         }).collect::<Vec<_>>().join(" ");
         if text.trim().is_empty() { continue; }
         if include_timestamps {
@@ -947,7 +947,7 @@ fn captions_to_text(source: &str, include_timestamps: bool) -> String {
         }
         output.push(text.trim().to_string());
     }
-    output.join("\\n") + if output.is_empty() { "" } else { "\\n" }
+    if output.is_empty() { String::new() } else { output.join("\n") + "\n" }
 }
 #[tauri::command]
 async fn download_captions(app: AppHandle, url: String, folder: String, timestamps: bool) -> Result<Vec<String>, String> {
@@ -1025,9 +1025,9 @@ mod tests {
     use super::*;
     #[test]
     fn transcript_text_removes_timestamps_by_default_and_can_keep_them() {
-        let source = "1\\n00:00:01,200 --> 00:00:03,400\\nHello <i>world</i> &amp; everyone\\n\\n2\\n00:00:04,000 --> 00:00:05,000\\nSecond line\\n";
-        assert_eq!(captions_to_text(source, false), "Hello world & everyone\\nSecond line\\n");
-        assert_eq!(captions_to_text(source, true), "[00:00:01.200 --> 00:00:03.400] Hello world & everyone\\n[00:00:04.000 --> 00:00:05.000] Second line\\n");
+        let source = "1\n00:00:01,200 --> 00:00:03,400\nHello <i>world</i> &amp; everyone\n\n2\n00:00:04,000 --> 00:00:05,000\nSecond line\n";
+        assert_eq!(captions_to_text(source, false), "Hello world & everyone\nSecond line\n");
+        assert_eq!(captions_to_text(source, true), "[00:00:01.200 --> 00:00:03.400] Hello world & everyone\n[00:00:04.000 --> 00:00:05.000] Second line\n");
     }
     #[tokio::test]
     async fn atomic_replace_restores_previous_file_when_activation_fails() {
