@@ -1008,11 +1008,18 @@ async fn download_captions(app: AppHandle, url: String, folder: String, timestam
 fn reveal_path(path: String) -> Result<(), String> {
     let p = PathBuf::from(path);
     if p.is_file() {
-        // Explorer expects the /select switch and target in one command-line
-        // argument. Command handles Windows quoting for spaces and Unicode.
+        // Select the actual finalized file in Explorer, including quoted paths
+        // with spaces/Unicode. Do not silently pass a missing file as a folder.
         Command::new("explorer.exe").arg(explorer_select_argument(&p)).spawn().map_err(|e| e.to_string())?;
+    } else if p.is_dir() {
+        Command::new("explorer.exe").arg(&p).spawn().map_err(|e| e.to_string())?;
+    } else if let Some(parent) = p.parent().filter(|parent| parent.is_dir()) {
+        // If the file was moved/removed after download, still open its known
+        // destination folder rather than Explorer interpreting the file path
+        // as a folder and navigating somewhere unexpected.
+        Command::new("explorer.exe").arg(parent).spawn().map_err(|e| e.to_string())?;
     } else {
-        Command::new("explorer.exe").arg(p).spawn().map_err(|e| e.to_string())?;
+        return Err(format!("The download file or its destination folder no longer exists: {}", p.display()));
     }
     Ok(())
 }
