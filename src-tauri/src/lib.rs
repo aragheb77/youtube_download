@@ -909,7 +909,9 @@ async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> 
     Ok(())
 }
 fn explorer_select_argument(path: &PathBuf) -> String {
-    format!("/select,{}", path.display())
+    // Explorer's /select switch requires the target to be quoted after the comma
+    // when paths contain spaces or non-ASCII characters.
+    format!("/select,\"{}\"", path.display())
 }
 fn original_caption_language(info: &Value) -> Option<String> {
     let subtitle_maps = [info.get("subtitles"), info.get("automatic_captions")];
@@ -1023,6 +1025,11 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explorer_select_argument_quotes_unicode_paths_with_spaces() {
+        let path = PathBuf::from(r"C:\Users\Ragheb\Downloads\فيديو جديد.mp4");
+        assert_eq!(explorer_select_argument(&path), r#"/select,"C:\Users\Ragheb\Downloads\فيديو جديد.mp4""#);
+    }
     #[test]
     fn transcript_text_removes_timestamps_by_default_and_can_keep_them() {
         let source = "1\n00:00:01,200 --> 00:00:03,400\nHello <i>world</i> &amp; everyone\n\n2\n00:00:04,000 --> 00:00:05,000\nSecond line\n";
