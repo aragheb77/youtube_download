@@ -126,6 +126,7 @@ export default function App() {
         const next=queueItemsRef.current.find(item=>item.status==="waiting");
         if(!next)break;
         queueCurrentIdRef.current=next.id;
+        chapterTotalRef.current=0;chapterCompletedRef.current=0;playlistCurrentRef.current=0;playlistTotalRef.current=0;
         updateQueueItem(next.id,{status:"downloading",percent:0,stage:text.queueActive,error:undefined});
         try{
           const downloadedFiles=await invoke<string[]>("download",{request:next.request});
@@ -189,7 +190,7 @@ export default function App() {
       
       <section className="card link-card">
         <div className="section-heading"><div className="section-icon"><Link2 size={17}/></div><div><h2>{text.url}</h2><p>{text.pasteHint}</p></div></div>
-        <div className="url-input-row"><input value={url} onChange={e=>changeUrl(e.target.value)} placeholder="https://www.youtube.com/watch?v=…" spellCheck={false} disabled={busy}/>{url.trim()&&<span className={`url-type-badge ${isPlaylistUrl(url)?"playlist":"single"}`}>{isPlaylistUrl(url)?text.playlistType:text.singleType}</span>}<button className="paste-btn" onClick={paste} disabled={busy}><Clipboard size={16}/>{text.paste}</button></div>
+        <div className="url-input-row"><input value={url} onChange={e=>changeUrl(e.target.value)} placeholder="https://www.youtube.com/watch?v=…" spellCheck={false} disabled={busy}/>{validUrl&&<span className={`url-type-badge ${isPlaylistUrl(url)?"playlist":"single"}`}>{isPlaylistUrl(url)?text.playlistType:text.singleType}</span>}<button className="paste-btn" onClick={paste} disabled={busy}><Clipboard size={16}/>{text.paste}</button></div>
       </section>
       <section className="card preview-card">
         <div className="card-heading"><h2>{text.preview}</h2>{preview?.is_playlist&&<span className="pill"><ListVideo size={13}/>{preview.playlist_count} {text.playlistCount}</span>}</div>
