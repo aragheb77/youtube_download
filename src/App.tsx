@@ -11,7 +11,7 @@ type AppStyle = CSSProperties & { "--ui-scale": number; "--accent": string; "--b
 type Item = { id: string; index: number; title: string; duration?: number; url: string };
 type Chapter = { index: number; title: string; start_seconds: number; end_seconds: number };
 type Preview = { partial_download_supported:boolean; title: string; channel: string; duration?: number; thumbnail?: string; is_playlist: boolean; playlist_title?: string; playlist_count: number; entries: Item[]; chapters: Chapter[]; sizes: Record<string,{bytes:number;approximate:boolean}>; video_url: string; qualities: string[] };
-type QueueRequest = { url:string; mode:Mode; quality:string; folder:string; playlistFolder:boolean; numbering:boolean; startSeconds:number|null; endSeconds:number|null; selectedPlaylistItems:number[]; selectedChapters:Chapter[] };
+type QueueRequest = { queueId:string; url:string; mode:Mode; quality:string; folder:string; playlistFolder:boolean; numbering:boolean; startSeconds:number|null; endSeconds:number|null; selectedPlaylistItems:number[]; selectedChapters:Chapter[] };
 type QueueItem = { id:string; title:string; url:string; quality:string; size:number; request:QueueRequest; status:"waiting"|"downloading"|"paused"|"completed"|"failed"|"cancelled"; percent:number; stage:string; bytes:number; error?:string; files?:string[] };
 const t = {
   en: {brand:"ClipNest",tagline:"A calmer way to save your videos",single:"Single video",playlist:"Playlist",singleType:"Single video",playlistType:"Playlist",clearQueue:"Clear queue",url:"YouTube link",paste:"Paste",preview:"Content preview",loading:"Getting your preview…",pasteHint:"Paste a video or playlist link to see details and quality estimates.",quality:"Quality",folder:"Save to",choose:"Choose folder",listFolder:"Create playlist folder",numbering:"Prefix files with playlist order",start:"Download",cancel:"Cancel download",ready:"Ready when you are",previewError:"Could not load preview",size:"Estimated size",approx:"approx.",playlistCount:"videos",more:"Playlist videos",first:"First video preview",done:"Download complete",doneMsg:"Your files have been saved.",browse:"Browse downloaded files",ok:"OK",busy:"Downloading",speed:"Speed",eta:"Time left",dataTransferred:"Media downloaded",legal:"Only download content you own or are authorized to save.",confirmCancel:"Stop the current download?",invalid:"Enter a valid YouTube link.",chooseQuality:"Choose a quality",singleHint:"One video will be downloaded.",playlistHint:"The playlist will be downloaded in order.",totalEstimate:"Playlist total estimate",selectAll:"Select all",deselectAll:"Deselect all",selectedCount:"selected",chapterMode:"Choose chapters",customRange:"Custom time range",chapters:"Video chapters",waiting:"Waiting for link",failed:"Download failed",language:"Switch language",setupTitle:"Set up download engine",setupText:"ClipNest automatically checks and installs missing or outdated tools on first launch, then keeps them locally.",installTools:"Install required tools",installingTools:"Installing tools…",toolProgress:"Tool setup",sizeNote:"Playlist estimates use the first video’s matching format bitrate and total durations; actual sizes vary per item.",themeLight:"Light mode",themeDark:"Dark mode",settings:"Settings",close:"Close",uiScale:"UI scale (text & controls)",accentColor:"Accent color",backgroundColor:"Background color",textColor:"Text color",resetSettings:"Reset appearance",downloadTools:"Download tools",repairToolsText:"Repair or reinstall yt-dlp, Deno, FFmpeg and FFprobe.",progressUnknown:"Downloading…",chaptersCompleted:"Chapters completed",theme:"Theme",fontFamily:"Font family",fontColor:"Font color",controlColor:"Primary controls color",surfaceColor:"Panel / card color",borderColor:"Border color",queueTitle:"Smart download queue",addQueue:"Add to queue",startQueue:"Start queue",pauseQueue:"Pause queue",resumeQueue:"Resume queue",removeQueue:"Remove",moveUp:"Move up",moveDown:"Move down",retryQueue:"Retry",queueEmpty:"Queue is empty. Add a video or playlist to get started.",queued:"Queued",queueActive:"Downloading",queueDone:"Completed",queueCancelled:"Cancelled",openFolder:"Open containing folder and select file",queueFailed:"Failed",queuePaused:"Paused after current download",queueWait:"Waiting",queueEstimate:"Estimated size",queueNote:"Downloads run one at a time to balance bandwidth and avoid unnecessary parallel requests.",queueFinished:"Queue finished — {done} completed, {failed} failed.",captionTimestamps:"Keep timestamps in transcript." },
@@ -104,12 +104,12 @@ export default function App() {
     if(!preview||!validUrl||!quality||!folder){setPreviewError(!folder?(lang==="ar"?"اختار مجلد الحفظ الأول.":"Choose a download folder first."):!quality?text.chooseQuality:text.invalid);return false;}
     if(mode==="playlist"&&selectedPlaylistItems.length===0){setPreviewError(lang==="ar"?"اختار فيديو واحد على الأقل من القائمة.":"Select at least one playlist item to download.");return false;}
     if(partialEnabled&&(!preview.partial_download_supported||mode!=="single"||!partialRangeValid||(sectionMode==="chapters"&&selectedChapters.length===0))){setPreviewError(lang==="ar"?"أدخل وقت بداية ونهاية صحيحين. النهاية لازم تكون بعد البداية وداخل مدة الفيديو.":"Enter a valid start and end time. End must be after start and within the video duration.");return false;}
-    const request:QueueRequest={url:url.trim(),mode,quality,folder,playlistFolder:mode==="playlist"&&playlistFolder,numbering:mode==="playlist"&&numbering,startSeconds:partialEnabled&&sectionMode==="range"?partialStartSeconds:null,endSeconds:partialEnabled&&sectionMode==="range"?partialEndSeconds:null,selectedPlaylistItems:mode==="playlist"?[...selectedPlaylistItems]:[],selectedChapters:partialEnabled&&sectionMode==="chapters"?(preview.chapters||[]).filter(ch=>selectedChapters.includes(ch.index)):[]};
+    const queueId=`q-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;const request:QueueRequest={queueId,url:url.trim(),mode,quality,folder,playlistFolder:mode==="playlist"&&playlistFolder,numbering:mode==="playlist"&&numbering,startSeconds:partialEnabled&&sectionMode==="range"?partialStartSeconds:null,endSeconds:partialEnabled&&sectionMode==="range"?partialEndSeconds:null,selectedPlaylistItems:mode==="playlist"?[...selectedPlaylistItems]:[],selectedChapters:partialEnabled&&sectionMode==="chapters"?(preview.chapters||[]).filter(ch=>selectedChapters.includes(ch.index)):[]};
     const selectedDuration=mode==="playlist"?preview.entries.filter(entry=>selectedPlaylistItems.includes(entry.index)).reduce((sum,entry)=>sum+Math.max(0,entry.duration||0),0):preview.duration||0;
     const fullDuration=mode==="playlist"?preview.entries.reduce((sum,entry)=>sum+Math.max(0,entry.duration||0),0):preview.duration||0;
     const ratio=partialEnabled?partialEstimateRatio:mode==="playlist"&&fullDuration>0?Math.min(1,selectedDuration/fullDuration):1;
     const size=Number(sizeMap[quality]?.bytes||0)*ratio;
-    const item:QueueItem={id:`q-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,title:mode==="playlist"?(preview.playlist_title||preview.title)+` · ${selectedPlaylistItems.length} videos`:preview.title,url:url.trim(),quality,size,request,status:"waiting",percent:0,stage:text.queueWait,bytes:0};
+    const item:QueueItem={id:queueId,title:mode==="playlist"?(preview.playlist_title||preview.title)+` · ${selectedPlaylistItems.length} videos`:preview.title,url:url.trim(),quality,size,request,status:"waiting",percent:0,stage:text.queueWait,bytes:0};
     const nextItems=[...queueItemsRef.current,item];queueItemsRef.current=nextItems;setQueueItems(nextItems);setPreviewError("");setDownloadSuccess(false);return true;
   }
   function updateQueueItem(id:string,patch:Partial<QueueItem>){
@@ -127,7 +127,7 @@ export default function App() {
         if(!next)break;
         queueCurrentIdRef.current=next.id;
         chapterTotalRef.current=0;chapterCompletedRef.current=0;playlistCurrentRef.current=0;playlistTotalRef.current=0;
-        updateQueueItem(next.id,{status:"downloading",percent:0,stage:text.queueActive,error:undefined});
+        updateQueueItem(next.id,{status:"downloading",percent:next.percent,stage:text.queueActive,error:undefined});
         try{
           const downloadedFiles=await invoke<string[]>("download",{request:next.request});
           updateQueueItem(next.id,{status:"completed",percent:100,stage:text.queueDone,files:downloadedFiles});
@@ -160,7 +160,7 @@ export default function App() {
     if(item.status==="waiting"){updateQueueItem(id,{status:"paused",stage:lang==="ar"?"متوقف مؤقتًا":"Paused"});return;}
     if(item.status==="downloading"&&queueCurrentIdRef.current===id){
       queuePauseRequestedRef.current=id;
-      try{await invoke("cancel_download");}
+      try{await invoke("pause_download");}
       catch(error){queuePauseRequestedRef.current=null;setPreviewError(lang==="ar"?`تعذر إيقاف التنزيل: ${String(error)}`:`Could not pause download: ${String(error)}`);}
     }
   }
@@ -168,7 +168,7 @@ export default function App() {
     const item=queueItemsRef.current.find(entry=>entry.id===id);
     if(!item||item.status!=="paused")return;
     if(queuePauseRequestedRef.current===id)queuePauseRequestedRef.current=null;
-    updateQueueItem(id,{status:"waiting",percent:0,bytes:0,stage:text.queueWait,error:undefined});
+    updateQueueItem(id,{status:"waiting",stage:text.queueWait,error:undefined});
     if(!queueRunningRef.current)await startQueue();
   }
   async function cancelQueueItem(id:string){const item=queueItemsRef.current.find(entry=>entry.id===id);if(!item)return;if(item.status==="downloading"&&queueCurrentIdRef.current===id){queueCancelRequestedRef.current=id;try{await invoke("cancel_download");}catch(error){queueCancelRequestedRef.current=null;setPreviewError(String(error));}}else removeQueueItem(id);}
