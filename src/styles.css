@@ -237,3 +237,17 @@
 .caption-result.success:hover{border-color:rgba(64,190,145,.6);background:rgba(41,153,115,.16)}
 .queue-cancelled{opacity:.72;border-color:rgba(123,151,194,.24)}
 [data-theme="light"] .caption-result.success{background:#ecfdf5;border-color:#a7f3d0;color:#047857}
+
+
+/* URL type is detected automatically; no manual single/playlist mode toggles. */
+.url-input-row{align-items:center}
+.url-type-badge{flex-shrink:0;border:1px solid var(--border-color);background:var(--surface-color);color:var(--text);border-radius:10px;padding:10px 12px;font-size:10px;font-weight:800;white-space:nowrap}
+.url-type-badge.single{border-color:#4e9d84;color:#4bb894}
+.url-type-badge.playlist{border-color:#8b78d5;color:#a995ff}
+.queue-heading-actions{display:flex;align-items:center;gap:9px}
+.clear-queue-btn{border:1px solid var(--border-color);background:var(--surface-color);color:var(--text);border-radius:9px;padding:7px 11px;font-size:10px;font-weight:750}
+.clear-queue-btn:hover{border-color:var(--accent);color:var(--accent)}
+.queue-progress-info{display:block;margin-top:6px;color:var(--muted);font-size:10px;font-weight:650;line-height:1.4}
+[data-theme="light"] .url-type-badge.single{color:#047857;border-color:#a7f3d0;background:#ecfdf5}
+[data-theme="light"] .url-type-badge.playlist{color:#6248cb;border-color:#c4b5fd;background:#f5f3ff}
+@media(max-width:760px){.url-input-row{flex-wrap:wrap}.url-input-row input{flex-basis:100%}.url-type-badge{flex:1;text-align:center}.queue-heading-actions{flex-wrap:wrap;justify-content:flex-end}}
