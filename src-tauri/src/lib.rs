@@ -1058,10 +1058,15 @@ mod tests {
         assert_eq!(captions_to_text(source, true), "[00:00:01.200 --> 00:00:03.400] Hello world & everyone\n[00:00:04.000 --> 00:00:05.000] Second line\n");
     }
     #[test]
-    fn transcript_removes_only_adjacent_duplicate_caption_cues() {
+    fn transcript_preserves_repeated_words_at_distinct_times() {
         let source = "1\n00:00:01,000 --> 00:00:02,000\nRepeated line\n\n2\n00:00:02,000 --> 00:00:03,000\nRepeated line\n\n3\n00:00:03,000 --> 00:00:04,000\nDifferent line\n\n4\n00:00:04,000 --> 00:00:05,000\nRepeated line\n";
-        assert_eq!(captions_to_text(source, false), "Repeated line\nDifferent line\nRepeated line\n");
-        assert_eq!(captions_to_text(source, true), "[00:00:01.000 --> 00:00:02.000] Repeated line\n[00:00:03.000 --> 00:00:04.000] Different line\n[00:00:04.000 --> 00:00:05.000] Repeated line\n");
+        assert_eq!(captions_to_text(source, false), "Repeated line\nRepeated line\nDifferent line\nRepeated line\n");
+        assert_eq!(captions_to_text(source, true), "[00:00:01.000 --> 00:00:02.000] Repeated line\n[00:00:02.000 --> 00:00:03.000] Repeated line\n[00:00:03.000 --> 00:00:04.000] Different line\n[00:00:04.000 --> 00:00:05.000] Repeated line\n");
+    }
+    #[test]
+    fn transcript_deduplicates_exact_duplicate_caption_cues() {
+        let source = "1\n00:00:01,000 --> 00:00:02,000\nSame cue\n\n1\n00:00:01,000 --> 00:00:02,000\nSame cue\n\n2\n00:00:02,000 --> 00:00:03,000\nSame cue\n";
+        assert_eq!(captions_to_text(source, false), "Same cue\nSame cue\n");
     }
     #[tokio::test]
     async fn atomic_replace_restores_previous_file_when_activation_fails() {
