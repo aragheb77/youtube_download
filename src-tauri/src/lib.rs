@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{fs::File, io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, time::timeout};
 
 #[derive(Default)]
-pub struct DownloadState { pid: Mutex<Option<u32>>, cancelled: AtomicBool }
+pub struct DownloadState { pid: Mutex<Option<u32>>, cancelled: AtomicBool, paused: AtomicBool }
 
 #[derive(Default)]
 pub struct MetadataCache { entries: Mutex<HashMap<String, (Instant, Value)>> }
@@ -34,7 +34,7 @@ pub struct PreviewResult {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadRequest {
-    url: String, mode: String, quality: String, folder: String,
+    queue_id: String, url: String, mode: String, quality: String, folder: String,
     playlist_folder: bool, numbering: bool,
     start_seconds: Option<f64>, end_seconds: Option<f64>,
     #[serde(default)] selected_playlist_items: Vec<usize>,
@@ -634,6 +634,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         }
     }
     state.cancelled.store(false, Ordering::SeqCst);
+    state.paused.store(false, Ordering::SeqCst);
     let exe = tool_path(&app, "yt-dlp.exe")?;
     let ffmpeg = tool_path(&app, "ffmpeg.exe")?;
     let ffprobe = tool_path(&app, "ffprobe.exe")?;
@@ -654,7 +655,8 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         let end_label = format_time_label(request.end_seconds.unwrap_or(0.0));
         format!("%(title).130B - [{} - {}] [%(id)s].%(ext)s", start_label, end_label)
     } else { base_template.to_string() };
-    let temp_folder = folder.join(format!(".clipnest-temp-{}", std::process::id()));
+    let queue_id: String = request.queue_id.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-').take(80).collect();
+    let temp_folder = folder.join(if queue_id.is_empty() { format!(".clipnest-temp-{}", std::process::id()) } else { format!(".clipnest-temp-{queue_id}") });
     let staged_output = temp_folder.join("output");
     let staged_temp = temp_folder.join("temp");
     tokio::fs::create_dir_all(&staged_output).await.map_err(|e| format!("Cannot create isolated output folder: {e}"))?;
@@ -695,8 +697,9 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     let run_result = run_ytdlp_command(&app, &state, cmd, selected_chapters.len(), staged_output.clone()).await;
     let (success, error_lines) = match run_result {
         Ok(result) => result,
-        Err(error) => { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(error); }
+        Err(error) => { if !state.paused.load(Ordering::SeqCst) { let _ = tokio::fs::remove_dir_all(&temp_folder).await; } return Err(error); }
     };
+    if state.paused.load(Ordering::SeqCst) { return Err("Download paused; partial files retained for resume.".into()); }
     if state.cancelled.load(Ordering::SeqCst) { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err("Download cancelled.".into()); }
     if !success {
         let _ = tokio::fs::remove_dir_all(&temp_folder).await;
@@ -902,6 +905,7 @@ fn emit_output(app: &AppHandle, line: &str) {
 }
 #[tauri::command]
 async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> {
+    state.paused.store(false, Ordering::SeqCst);
     state.cancelled.store(true, Ordering::SeqCst);
     let pid = *state.pid.lock().map_err(|_| "Process state is unavailable.")?;
     if let Some(pid) = pid {
@@ -910,6 +914,20 @@ async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> 
         let status = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status().await
             .map_err(|e| format!("Could not stop download: {e}"))?;
         if !status.success() { return Err("Windows could not stop the download process.".into()); }
+    }
+    Ok(())
+}
+#[tauri::command]
+async fn pause_download(state: State<'_, DownloadState>) -> Result<(), String> {
+    state.cancelled.store(false, Ordering::SeqCst);
+    state.paused.store(true, Ordering::SeqCst);
+    let pid = *state.pid.lock().map_err(|_| "Process state is unavailable.")?;
+    if let Some(pid) = pid {
+        let mut cmd = Command::new("taskkill.exe");
+        hide_console(&mut cmd);
+        let status = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status().await
+            .map_err(|e| format!("Could not pause download: {e}"))?;
+        if !status.success() { return Err("Windows could not pause the download process.".into()); }
     }
     Ok(())
 }
@@ -1039,7 +1057,7 @@ fn reveal_path(path: String) -> Result<(), String> {
 }
 pub fn run() {
     tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).manage(DownloadState::default()).manage(MetadataCache::default())
-        .invoke_handler(tauri::generate_handler![preview, download, download_captions, cancel_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
+        .invoke_handler(tauri::generate_handler![preview, download, download_captions, cancel_download, pause_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
         .run(tauri::generate_context!()).expect("error while running ClipNest");
 }
 
