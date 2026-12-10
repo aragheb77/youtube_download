@@ -1121,22 +1121,31 @@ async fn download_captions(app: AppHandle, url: String, folder: String, timestam
 }
 #[tauri::command]
 fn reveal_path(path: String) -> Result<(), String> {
-    let p = PathBuf::from(path);
+    let p = PathBuf::from(path.replace('/', "\\"));
+    // std Command, not the tokio Command imported at the top of the file.
+    let mut explorer = std::process::Command::new("explorer.exe");
+
     if p.is_file() {
-        // Select the actual finalized file in Explorer, including quoted paths
-        // with spaces/Unicode. Do not silently pass a missing file as a folder.
-        Command::new("explorer.exe").arg(explorer_select_argument(&p)).spawn().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // raw_arg: Explorer needs /select,"path" exactly, without Rust's escaping.
+            explorer.raw_arg(explorer_select_argument(&p));
+        }
+        #[cfg(not(windows))]
+        explorer.arg(explorer_select_argument(&p));
     } else if p.is_dir() {
-        Command::new("explorer.exe").arg(&p).spawn().map_err(|e| e.to_string())?;
+        explorer.arg(&p);
     } else if let Some(parent) = p.parent().filter(|parent| parent.is_dir()) {
-        // If the file was moved/removed after download, still open its known
-        // destination folder rather than Explorer interpreting the file path
-        // as a folder and navigating somewhere unexpected.
-        Command::new("explorer.exe").arg(parent).spawn().map_err(|e| e.to_string())?;
+        explorer.arg(parent);
     } else {
-        return Err(format!("The download file or its destination folder no longer exists: {}", p.display()));
+        return Err(format!(
+            "The download file or its destination folder no longer exists: {}",
+            p.display()
+        ));
     }
-    Ok(())
+
+    explorer.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 pub fn run() {
     tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).manage(DownloadState::default()).manage(MetadataCache::default())
