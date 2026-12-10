@@ -588,26 +588,12 @@ async fn preview(app: AppHandle, cache: State<'_, MetadataCache>, url: String, m
         qualities: available_quality_options(&video), partial_download_supported,
     })
 }
-fn browse_diagnostic(message: &str) {
-    // Diagnostic-only logging for the Windows folder picker issue. Keep this
-    // outside the app bundle so users can retrieve it after running the app.
-    let path = std::env::var("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads").join("ClipNest_Browse_Diagnostic.txt"))
-        .unwrap_or_else(|_| std::env::temp_dir().join("ClipNest_Browse_Diagnostic.txt"));
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .map(|value| value.as_secs()).unwrap_or_default();
-        use std::io::Write as StdWrite;
-        let _ = writeln!(file, "[unix_seconds={timestamp}] {message}");
-    }
-}
 #[tauri::command]
 fn default_folder(app: AppHandle) -> String {
-    let folder = app.path().download_dir().map(|p| p.to_string_lossy().to_string())
+    app.path().download_dir().map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| std::env::var("USERPROFILE")
             .map(|p| PathBuf::from(p).join("Downloads").to_string_lossy().to_string())
-            .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().to_string()));
-    browse_diagnostic(&format!("default_folder returned: {folder}"));
-    folder
+            .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().to_string()))
 }
 #[cfg(windows)]
 fn choose_folder_native(initial: &PathBuf) -> Result<Option<PathBuf>, String> {
@@ -627,7 +613,7 @@ fn choose_folder_native(initial: &PathBuf) -> Result<Option<PathBuf>, String> {
     std::thread::spawn({
         let initial = initial.clone();
         move || unsafe {
-            CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()
                 .map_err(|error| format!("Could not initialize Windows folder dialog COM: {error}"))?;
             let result = (|| -> windows::core::Result<Option<PathBuf>> {
                 let dialog: IFileOpenDialog =
@@ -680,16 +666,11 @@ fn choose_folder_native(initial: &PathBuf) -> Result<Option<PathBuf>, String> {
 
 #[tauri::command]
 fn choose_folder(current_folder: String) -> Result<Option<String>, String> {
-    browse_diagnostic("----- choose_folder invoked -----");
-    browse_diagnostic(&format!("frontend current_folder argument: {current_folder}"));
     let current = PathBuf::from(&current_folder);
-    browse_diagnostic(&format!("current_folder exists={} is_dir={}", current.exists(), current.is_dir()));
     let initial = if current.is_dir() { current } else {
         std::env::var("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads")).ok()
             .filter(|path| path.is_dir()).unwrap_or_else(std::env::temp_dir)
     };
-    browse_diagnostic(&format!("Rust selected initial directory: {}", initial.to_string_lossy()));
-    browse_diagnostic(&format!("initial directory exists={} is_dir={}", initial.exists(), initial.is_dir()));
 
     #[cfg(windows)]
     let result = choose_folder_native(&initial)?;
@@ -699,10 +680,6 @@ fn choose_folder(current_folder: String) -> Result<Option<String>, String> {
         .set_directory(&initial)
         .pick_folder();
 
-    match &result {
-        Some(path) => browse_diagnostic(&format!("picker returned selected path: {}", path.to_string_lossy())),
-        None => browse_diagnostic("picker returned None (user cancelled)"),
-    }
     Ok(result.map(|path| path.to_string_lossy().to_string()))
 }
 #[tauri::command]
