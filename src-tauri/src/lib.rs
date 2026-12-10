@@ -922,12 +922,17 @@ async fn pause_download(state: State<'_, DownloadState>) -> Result<(), String> {
     state.cancelled.store(false, Ordering::SeqCst);
     state.paused.store(true, Ordering::SeqCst);
     let pid = *state.pid.lock().map_err(|_| "Process state is unavailable.")?;
-    if let Some(pid) = pid {
-        let mut cmd = Command::new("taskkill.exe");
-        hide_console(&mut cmd);
-        let status = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status().await
-            .map_err(|e| format!("Could not pause download: {e}"))?;
-        if !status.success() { return Err("Windows could not pause the download process.".into()); }
+    let Some(pid) = pid else {
+        state.paused.store(false, Ordering::SeqCst);
+        return Err("The download is already finalizing and cannot be paused safely.".into());
+    };
+    let mut cmd = Command::new("taskkill.exe");
+    hide_console(&mut cmd);
+    let status = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status().await
+        .map_err(|e| { state.paused.store(false, Ordering::SeqCst); format!("Could not pause download: {e}") })?;
+    if !status.success() {
+        state.paused.store(false, Ordering::SeqCst);
+        return Err("Windows could not pause the download process.".into());
     }
     Ok(())
 }
