@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{fs::File, io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, time::timeout};
 
@@ -596,8 +596,13 @@ fn default_folder(app: AppHandle) -> String {
             .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().to_string()))
 }
 #[tauri::command]
-fn choose_folder() -> Option<String> {
-    rfd::FileDialog::new().set_title("Choose download folder").pick_folder().map(|p| p.to_string_lossy().to_string())
+fn choose_folder(current_folder: String) -> Option<String> {
+    let current = PathBuf::from(current_folder);
+    let initial = if current.is_dir() { current } else {
+        std::env::var("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads"))
+            .filter(|path| path.is_dir()).unwrap_or_else(|_| std::env::temp_dir())
+    };
+    rfd::FileDialog::new().set_title("Choose download folder").set_directory(initial).pick_folder().map(|p| p.to_string_lossy().to_string())
 }
 #[tauri::command]
 async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<'_, MetadataCache>, request: DownloadRequest) -> Result<Vec<String>, String> {
@@ -930,7 +935,7 @@ fn original_caption_language(info: &Value) -> Option<String> {
 fn captions_to_text(source: &str, include_timestamps: bool) -> String {
     let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
     let mut output = Vec::new();
-    let mut previous_text: Option<String> = None;
+    let mut seen_cues = HashSet::new();
     for block in normalized.split("\n\n") {
         let lines: Vec<&str> = block.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
         if lines.is_empty() || lines[0].starts_with("WEBVTT") { continue; }
@@ -943,10 +948,11 @@ fn captions_to_text(source: &str, include_timestamps: bool) -> String {
         }).collect::<Vec<_>>().join(" ");
         if text.trim().is_empty() { continue; }
         let normalized_text = text.trim().to_string();
-        // YouTube subtitle tracks sometimes repeat an identical adjacent cue.
-        // Keep the first occurrence, while preserving intentional later repeats.
-        if previous_text.as_ref() == Some(&normalized_text) { continue; }
-        previous_text = Some(normalized_text.clone());
+        // Drop exact duplicate cue records (same text and exact time range), but
+        // retain repeated dialogue/lyrics when the same text appears at a new time.
+        let cue_key = timestamp_index.and_then(|index| lines.get(index))
+            .map(|time| format!("{}|{}", time.replace(',', "."), normalized_text));
+        if cue_key.as_ref().is_some_and(|key| !seen_cues.insert(key.clone())) { continue; }
         if include_timestamps {
             if let Some(time) = timestamp_index.and_then(|index| lines.get(index)) {
                 output.push(format!("[{}] {}", time.replace(',', "."), normalized_text));
