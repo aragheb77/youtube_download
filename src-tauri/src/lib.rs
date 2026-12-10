@@ -599,8 +599,8 @@ fn default_folder(app: AppHandle) -> String {
 fn choose_folder(current_folder: String) -> Option<String> {
     let current = PathBuf::from(current_folder);
     let initial = if current.is_dir() { current } else {
-        std::env::var("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads"))
-            .filter(|path| path.is_dir()).unwrap_or_else(|_| std::env::temp_dir())
+        std::env::var("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads")).ok()
+            .filter(|path| path.is_dir()).unwrap_or_else(std::env::temp_dir)
     };
     rfd::FileDialog::new().set_title("Choose download folder").set_directory(initial).pick_folder().map(|p| p.to_string_lossy().to_string())
 }
