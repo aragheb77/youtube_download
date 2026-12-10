@@ -609,8 +609,77 @@ fn default_folder(app: AppHandle) -> String {
     browse_diagnostic(&format!("default_folder returned: {folder}"));
     folder
 }
+#[cfg(windows)]
+fn choose_folder_native(initial: &PathBuf) -> Result<Option<PathBuf>, String> {
+    use windows::{
+        core::{HSTRING, HRESULT},
+        Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CoTaskMemFree,
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        },
+        Win32::UI::Shell::{
+            FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+            FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+        },
+    };
+
+    // A dedicated STA thread is required by the Windows Shell COM dialog.
+    std::thread::spawn({
+        let initial = initial.clone();
+        move || unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+                .map_err(|error| format!("Could not initialize Windows folder dialog COM: {error}"))?;
+            let result = (|| -> windows::core::Result<Option<PathBuf>> {
+                let dialog: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+                let options = dialog.GetOptions()?
+                    | FOS_PICKFOLDERS
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_PATHMUSTEXIST;
+                dialog.SetOptions(options)?;
+
+                let initial_text = initial.to_string_lossy().to_string();
+                let initial_item: IShellItem =
+                    SHCreateItemFromParsingName(&HSTRING::from(initial_text.as_str()), None)?;
+                dialog.SetFolder(&initial_item)?;
+
+                // Fail closed: never show a dialog unless Windows confirms that
+                // the requested initial folder is the folder currently assigned.
+                let assigned_item = dialog.GetFolder()?;
+                let assigned_name = assigned_item.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let assigned_path = assigned_name.to_string()?;
+                CoTaskMemFree(Some(assigned_name.0 as _));
+                let expected = initial_text.trim_end_matches(['\\\\', '/']);
+                let actual = assigned_path.trim_end_matches(['\\\\', '/']);
+                if !actual.eq_ignore_ascii_case(expected) {
+                    return Err(windows::core::Error::new(
+                        HRESULT(0x80004005u32 as i32),
+                        format!("Windows assigned folder '{assigned_path}' instead of requested folder '{initial_text}'."),
+                    ));
+                }
+
+                // ERROR_CANCELLED is a normal user cancellation, not an app error.
+                match dialog.Show(None) {
+                    Ok(()) => {}
+                    Err(error) if error.code().0 as u32 == 0x800704C7 => return Ok(None),
+                    Err(error) => return Err(error),
+                }
+                let selected_item = dialog.GetResult()?;
+                let selected_name = selected_item.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let selected_path = selected_name.to_string()?;
+                CoTaskMemFree(Some(selected_name.0 as _));
+                Ok(Some(PathBuf::from(selected_path)))
+            })();
+            CoUninitialize();
+            result.map_err(|error| format!("Windows folder picker failed: {error}"))
+        }
+    })
+    .join()
+    .map_err(|_| "Windows folder picker thread panicked.".to_string())?
+}
+
 #[tauri::command]
-fn choose_folder(current_folder: String) -> Option<String> {
+fn choose_folder(current_folder: String) -> Result<Option<String>, String> {
     browse_diagnostic("----- choose_folder invoked -----");
     browse_diagnostic(&format!("frontend current_folder argument: {current_folder}"));
     let current = PathBuf::from(&current_folder);
@@ -621,12 +690,20 @@ fn choose_folder(current_folder: String) -> Option<String> {
     };
     browse_diagnostic(&format!("Rust selected initial directory: {}", initial.to_string_lossy()));
     browse_diagnostic(&format!("initial directory exists={} is_dir={}", initial.exists(), initial.is_dir()));
-    let result = rfd::FileDialog::new().set_title("Choose download folder").set_directory(initial).pick_folder();
+
+    #[cfg(windows)]
+    let result = choose_folder_native(&initial)?;
+    #[cfg(not(windows))]
+    let result = rfd::FileDialog::new()
+        .set_title("Choose download folder")
+        .set_directory(&initial)
+        .pick_folder();
+
     match &result {
         Some(path) => browse_diagnostic(&format!("picker returned selected path: {}", path.to_string_lossy())),
-        None => browse_diagnostic("picker returned None (user cancelled or picker failed)"),
+        None => browse_diagnostic("picker returned None (user cancelled)"),
     }
-    result.map(|p| p.to_string_lossy().to_string())
+    Ok(result.map(|path| path.to_string_lossy().to_string()))
 }
 #[tauri::command]
 async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<'_, MetadataCache>, request: DownloadRequest) -> Result<Vec<String>, String> {
