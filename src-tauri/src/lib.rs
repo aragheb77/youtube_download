@@ -649,8 +649,8 @@ fn choose_folder_native(initial: &PathBuf) -> Result<Option<PathBuf>, String> {
                 let assigned_name = assigned_item.GetDisplayName(SIGDN_FILESYSPATH)?;
                 let assigned_path = assigned_name.to_string()?;
                 CoTaskMemFree(Some(assigned_name.0 as _));
-                let expected = initial_text.trim_end_matches(['\\\\', '/']);
-                let actual = assigned_path.trim_end_matches(['\\\\', '/']);
+                let expected = initial_text.trim_end_matches(['\\', '/']);
+                let actual = assigned_path.trim_end_matches(['\\', '/']);
                 if !actual.eq_ignore_ascii_case(expected) {
                     return Err(windows::core::Error::new(
                         HRESULT(0x80004005u32 as i32),
