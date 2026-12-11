@@ -2,12 +2,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{fs::File, io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, time::timeout};
 
 #[derive(Default)]
-pub struct DownloadState { pid: Mutex<Option<u32>>, cancelled: AtomicBool }
+pub struct DownloadState { pid: Mutex<Option<u32>>, cancelled: AtomicBool, paused: AtomicBool }
 
 #[derive(Default)]
 pub struct MetadataCache { entries: Mutex<HashMap<String, (Instant, Value)>> }
@@ -29,12 +29,12 @@ pub struct PreviewResult {
     title: String, channel: String, duration: Option<f64>, thumbnail: Option<String>,
     is_playlist: bool, playlist_title: Option<String>, playlist_count: usize,
     entries: Vec<PlaylistItem>, chapters: Vec<Chapter>, sizes: Value, video_url: String,
-    partial_download_supported: bool,
+    qualities: Vec<String>, partial_download_supported: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadRequest {
-    url: String, mode: String, quality: String, folder: String,
+    queue_id: String, url: String, mode: String, quality: String, folder: String,
     playlist_folder: bool, numbering: bool,
     start_seconds: Option<f64>, end_seconds: Option<f64>,
     #[serde(default)] selected_playlist_items: Vec<usize>,
@@ -341,6 +341,13 @@ fn youtube_id_from_url(url: &str) -> String {
     }
     "video".to_string()
 }
+fn format_time_label(seconds: f64) -> String {
+    let total = seconds.max(0.0).floor() as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    format!("{hours:02}.{minutes:02}.{seconds:02}")
+}
 fn safe_filename_component(value: &str, max_chars: usize) -> String {
     let cleaned: String = value.chars().map(|ch| if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '-' } else { ch }).collect();
     let trimmed = cleaned.trim().trim_matches('.');
@@ -395,7 +402,7 @@ async fn run_ytdlp_command(app: &AppHandle, state: &DownloadState, mut cmd: Comm
                     if completed > reported {
                         reported = completed;
                         let percent = (completed as f64 * 100.0 / chapter_total as f64).min(99.0);
-                        let stage = if completed == chapter_total { format!("All {} selected chapters downloaded; validating next", chapter_total) } else { format!("{} / {} chapters downloaded; next chapter in progress", completed, chapter_total) };
+                        let stage = if completed == chapter_total { format!("All {} selected chapters downloaded; validating next", chapter_total) } else { format!("Downloading Chapter {} of {}; {} completed", (completed + 1).min(chapter_total), chapter_total, completed) };
                         let _ = app.emit("download-progress", json!({"percent":percent,"progressKnown":false,"speed":"","eta":"","downloadedBytes":0,"completedChapters":completed,"totalChapters":chapter_total,"stage":stage}));
                     }
                 }
@@ -450,27 +457,32 @@ fn video_url(entry: &Value) -> String {
     }
     String::new()
 }
-fn video_format_selector(quality: &str) -> &'static str {
-    match quality {
-        "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
-        "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best",
-        "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]/bestvideo+bestaudio/best",
-        "360p" => "bestvideo[height<=360]+bestaudio/best[height<=360]/bestvideo+bestaudio/best",
-        _ => "bestvideo+bestaudio/best",
-    }
+fn quality_height_cap(quality: &str) -> Option<u32> {
+    quality.strip_suffix('p')?.parse::<u32>().ok().filter(|height| *height > 0)
 }
-fn section_format_selector(quality: &str) -> &'static str {
-    // Prefer a single progressive stream for ranged downloads so FFmpeg can
-    // seek/cut one source instead of fetching and muxing separate full streams.
-    // This is a quality ceiling, not a guarantee that YouTube will serve a
-    // progressive format; fall back to adaptive video+audio when needed.
-    match quality {
-        "1080p" => "best[height<=1080]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
-        "720p" => "best[height<=720]/bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best",
-        "480p" => "best[height<=480]/bestvideo[height<=480]+bestaudio/best[height<=480]/bestvideo+bestaudio/best",
-        "360p" => "best[height<=360]/bestvideo[height<=360]+bestaudio/best[height<=360]/bestvideo+bestaudio/best",
-        _ => "best/bestvideo+bestaudio",
-    }
+fn video_format_selector(quality: &str) -> String {
+    let cap = quality_height_cap(quality).map(|height| format!("[height<={height}]")).unwrap_or_default();
+    // Prefer TV-friendly H.264/AAC MP4 streams when YouTube exposes them.
+    // The quality ceiling comes from the exact resolutions available in preview.
+    format!("bestvideo[ext=mp4][vcodec^=avc1]{cap}+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][vcodec^=avc1][acodec^=mp4a]{cap}/bestvideo{cap}+bestaudio/best{cap}/bestvideo+bestaudio/best")
+}
+fn section_format_selector(quality: &str) -> String {
+    // Prefer a progressive, TV-friendly H.264/AAC MP4 for ranged downloads,
+    // then adaptive compatible streams, with the requested resolution ceiling.
+    let cap = quality_height_cap(quality).map(|height| format!("[height<={height}]" )).unwrap_or_default();
+    format!("best[ext=mp4][vcodec^=avc1][acodec^=mp4a]{cap}/bestvideo[ext=mp4][vcodec^=avc1]{cap}+bestaudio[ext=m4a][acodec^=mp4a]/best{cap}/bestvideo+bestaudio/best")
+}
+fn available_quality_options(info: &Value) -> Vec<String> {
+    let mut heights: Vec<u32> = info.get("formats").and_then(Value::as_array).into_iter().flatten()
+        .filter(|format| format.get("vcodec").and_then(Value::as_str).is_some_and(|codec| codec != "none"))
+        .filter_map(|format| format.get("height").and_then(Value::as_u64).map(|height| height as u32))
+        .filter(|height| *height > 0).collect();
+    heights.sort_unstable();
+    heights.dedup();
+    let mut options = vec!["Best".to_string()];
+    options.extend(heights.into_iter().map(|height| format!("{height}p")));
+    options.push("MP3".to_string());
+    options
 }
 fn size_from_format(f: &Value, duration: f64) -> Option<f64> {
     f.get("filesize").or_else(|| f.get("filesize_approx")).and_then(Value::as_f64)
@@ -480,33 +492,53 @@ fn size_from_format(f: &Value, duration: f64) -> Option<f64> {
 fn estimate_sizes(info: &Value, entries: &[Value]) -> Value {
     let formats = info.get("formats").and_then(Value::as_array).cloned().unwrap_or_default();
     let duration = info.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
-    let mut sizes = serde_json::Map::new();
-    for (label, cap, fallback) in [("Best", 4320_i64, 5500.0), ("1080p",1080,5000.0),("720p",720,2800.0),("480p",480,1400.0),("360p",360,800.0)] {
-        let mut candidates: Vec<&Value> = formats.iter().filter(|f| {
-            let vc = f.get("vcodec").and_then(Value::as_str).unwrap_or("none");
-            let h = f.get("height").and_then(Value::as_i64).unwrap_or(0);
-            vc != "none" && h > 0 && h <= cap
-        }).collect();
-        candidates.sort_by_key(|f| f.get("height").and_then(Value::as_i64).unwrap_or(0));
-        let selected = candidates.last().copied();
-        let video_bitrate = selected.and_then(|f| f.get("tbr").and_then(Value::as_f64)).unwrap_or(fallback);
-        let selected_is_video_only = selected.is_some_and(|f| f.get("acodec").and_then(Value::as_str).unwrap_or("none") == "none");
-        let audio_bitrate = formats.iter().filter(|f| {
-            f.get("vcodec").and_then(Value::as_str).unwrap_or("none") == "none"
-                && f.get("acodec").and_then(Value::as_str).unwrap_or("none") != "none"
-        }).filter_map(|f| f.get("abr").and_then(Value::as_f64)).max_by(|a,b| a.total_cmp(b)).unwrap_or(160.0);
-        let bitrate = video_bitrate + if selected_is_video_only { audio_bitrate } else { 0.0 };
-        let total_duration: f64 = if entries.is_empty() { duration } else {
-            entries.iter().map(|e| e.get("duration").and_then(Value::as_f64).unwrap_or(0.0)).sum()
-        };
-        let bytes = if total_duration > 0.0 { total_duration * bitrate * 1000.0 / 8.0 } else {
-            selected.and_then(|f| size_from_format(f, duration)).unwrap_or(0.0)
-        };
-        sizes.insert(label.to_string(), json!({"bytes": bytes as u64, "approximate": true}));
-    }
     let total_duration: f64 = if entries.is_empty() { duration } else {
-        entries.iter().map(|e| e.get("duration").and_then(Value::as_f64).unwrap_or(0.0)).sum()
+        entries.iter().map(|entry| entry.get("duration").and_then(Value::as_f64).unwrap_or(0.0)).sum()
     };
+    let mut heights: Vec<i64> = formats.iter()
+        .filter(|format| format.get("vcodec").and_then(Value::as_str).is_some_and(|codec| codec != "none"))
+        .filter_map(|format| format.get("height").and_then(Value::as_i64))
+        .filter(|height| *height > 0).collect();
+    heights.sort_unstable();
+    heights.dedup();
+    let mut profiles: Vec<(String, i64, f64)> = vec![("Best".to_string(), i64::MAX, 4500.0)];
+    profiles.extend(heights.into_iter().map(|height| {
+        let fallback = match height {
+            0..=360 => 700.0,
+            361..=480 => 1000.0,
+            481..=720 => 1800.0,
+            721..=1080 => 3200.0,
+            _ => 4500.0,
+        };
+        (format!("{height}p"), height, fallback)
+    }));
+    let mut sizes = serde_json::Map::new();
+    for (label, cap, fallback) in profiles {
+        let mut candidates: Vec<&Value> = formats.iter().filter(|format| {
+            let codec = format.get("vcodec").and_then(Value::as_str).unwrap_or("none");
+            let height = format.get("height").and_then(Value::as_i64).unwrap_or(0);
+            codec != "none" && height > 0 && height <= cap
+        }).collect();
+        let compatible: Vec<&Value> = candidates.iter().copied().filter(|format| {
+            format.get("ext").and_then(Value::as_str) == Some("mp4")
+                && format.get("vcodec").and_then(Value::as_str).is_some_and(|codec| codec.starts_with("avc1"))
+        }).collect();
+        if !compatible.is_empty() { candidates = compatible; }
+        candidates.sort_by_key(|format| format.get("height").and_then(Value::as_i64).unwrap_or(0));
+        let selected = candidates.last().copied();
+        let video_bitrate = selected.and_then(|format| format.get("tbr").and_then(Value::as_f64)).unwrap_or(fallback);
+        let video_only = selected.is_some_and(|format| format.get("acodec").and_then(Value::as_str).unwrap_or("none") == "none");
+        let audio_bitrate = formats.iter().filter(|format| {
+            format.get("vcodec").and_then(Value::as_str).unwrap_or("none") == "none"
+                && format.get("acodec").and_then(Value::as_str).unwrap_or("none").starts_with("mp4a")
+        }).filter_map(|format| format.get("abr").and_then(Value::as_f64))
+            .max_by(|a,b| a.total_cmp(b)).unwrap_or(160.0);
+        let bitrate = video_bitrate + if video_only { audio_bitrate } else { 0.0 };
+        let bytes = if total_duration > 0.0 { total_duration * bitrate * 1000.0 / 8.0 } else {
+            selected.and_then(|format| size_from_format(format, duration)).unwrap_or(0.0)
+        };
+        sizes.insert(label, json!({"bytes": bytes as u64, "approximate": true}));
+    }
     sizes.insert("MP3".into(), json!({"bytes": (total_duration * 192000.0 / 8.0) as u64, "approximate": true}));
     Value::Object(sizes)
 }
@@ -522,7 +554,14 @@ async fn preview(app: AppHandle, cache: State<'_, MetadataCache>, url: String, m
     if first_url.is_empty() { return Err("Playlist has no playable first video.".into()); }
     // Flat playlist entries are enough to render a first-item preview.
     // Avoid a second extractor pass, which can cause unnecessary timeouts on long playlists.
-    let video = if is_playlist { raw_entries[0].clone() } else { meta.clone() };
+    // Flat playlist metadata has durations/titles but no per-video formats.
+    // Resolve only the first entry once so quality options and estimates are
+    // based on real available formats instead of invented fixed labels/bitrates.
+    let video = if is_playlist {
+        let first_metadata = timeout(Duration::from_secs(45), json_from_yt(&app, &first_url, false)).await.ok().and_then(|result| result.ok()).unwrap_or_else(|| raw_entries[0].clone());
+        if let Ok(mut entries) = cache.entries.lock() { entries.insert(first_url.trim().to_string(), (Instant::now(), first_metadata.clone())); }
+        first_metadata
+    } else { meta.clone() };
     let entries: Vec<PlaylistItem> = raw_entries.iter().enumerate().map(|(i,e)| {
         let id = e.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         PlaylistItem {
@@ -546,7 +585,7 @@ async fn preview(app: AppHandle, cache: State<'_, MetadataCache>, url: String, m
         thumbnail: video.get("thumbnail").and_then(Value::as_str).map(str::to_string),
         is_playlist, playlist_title: meta.get("title").and_then(Value::as_str).map(str::to_string),
         playlist_count: raw_entries.len(), entries, chapters, sizes, video_url: first_url,
-        partial_download_supported,
+        qualities: available_quality_options(&video), partial_download_supported,
     })
 }
 #[tauri::command]
@@ -556,12 +595,95 @@ fn default_folder(app: AppHandle) -> String {
             .map(|p| PathBuf::from(p).join("Downloads").to_string_lossy().to_string())
             .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().to_string()))
 }
+#[cfg(windows)]
+fn choose_folder_native(initial: &PathBuf) -> Result<Option<PathBuf>, String> {
+    use windows::{
+        core::{HSTRING, HRESULT},
+        Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CoTaskMemFree,
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        },
+        Win32::UI::Shell::{
+            FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+            FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+        },
+    };
+
+    // A dedicated STA thread is required by the Windows Shell COM dialog.
+    std::thread::spawn({
+        let initial = initial.clone();
+        move || unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()
+                .map_err(|error| format!("Could not initialize Windows folder dialog COM: {error}"))?;
+            let result = (|| -> windows::core::Result<Option<PathBuf>> {
+                let dialog: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+                let options = dialog.GetOptions()?
+                    | FOS_PICKFOLDERS
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_PATHMUSTEXIST;
+                dialog.SetOptions(options)?;
+
+                let initial_text = initial.to_string_lossy().to_string();
+                let initial_item: IShellItem =
+                    SHCreateItemFromParsingName(&HSTRING::from(initial_text.as_str()), None)?;
+                dialog.SetFolder(&initial_item)?;
+
+                // Fail closed: never show a dialog unless Windows confirms that
+                // the requested initial folder is the folder currently assigned.
+                let assigned_item = dialog.GetFolder()?;
+                let assigned_name = assigned_item.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let assigned_path = assigned_name.to_string()?;
+                CoTaskMemFree(Some(assigned_name.0 as _));
+                let expected = initial_text.trim_end_matches(['\\', '/']);
+                let actual = assigned_path.trim_end_matches(['\\', '/']);
+                if !actual.eq_ignore_ascii_case(expected) {
+                    return Err(windows::core::Error::new(
+                        HRESULT(0x80004005u32 as i32),
+                        format!("Windows assigned folder '{assigned_path}' instead of requested folder '{initial_text}'."),
+                    ));
+                }
+
+                // ERROR_CANCELLED is a normal user cancellation, not an app error.
+                match dialog.Show(None) {
+                    Ok(()) => {}
+                    Err(error) if error.code().0 as u32 == 0x800704C7 => return Ok(None),
+                    Err(error) => return Err(error),
+                }
+                let selected_item = dialog.GetResult()?;
+                let selected_name = selected_item.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let selected_path = selected_name.to_string()?;
+                CoTaskMemFree(Some(selected_name.0 as _));
+                Ok(Some(PathBuf::from(selected_path)))
+            })();
+            CoUninitialize();
+            result.map_err(|error| format!("Windows folder picker failed: {error}"))
+        }
+    })
+    .join()
+    .map_err(|_| "Windows folder picker thread panicked.".to_string())?
+}
+
 #[tauri::command]
-fn choose_folder() -> Option<String> {
-    rfd::FileDialog::new().set_title("Choose download folder").pick_folder().map(|p| p.to_string_lossy().to_string())
+fn choose_folder(current_folder: String) -> Result<Option<String>, String> {
+    let current = PathBuf::from(&current_folder);
+    let initial = if current.is_dir() { current } else {
+        std::env::var("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads")).ok()
+            .filter(|path| path.is_dir()).unwrap_or_else(std::env::temp_dir)
+    };
+
+    #[cfg(windows)]
+    let result = choose_folder_native(&initial)?;
+    #[cfg(not(windows))]
+    let result = rfd::FileDialog::new()
+        .set_title("Choose download folder")
+        .set_directory(&initial)
+        .pick_folder();
+
+    Ok(result.map(|path| path.to_string_lossy().to_string()))
 }
 #[tauri::command]
-async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<'_, MetadataCache>, request: DownloadRequest) -> Result<(), String> {
+async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<'_, MetadataCache>, request: DownloadRequest) -> Result<Vec<String>, String> {
     validate_url(&request.url)?;
     let playlist = request.mode == "playlist";
     if playlist && !request.url.contains("list=") { return Err("This URL does not contain a playlist.".into()); }
@@ -590,6 +712,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         }
     }
     state.cancelled.store(false, Ordering::SeqCst);
+    state.paused.store(false, Ordering::SeqCst);
     let exe = tool_path(&app, "yt-dlp.exe")?;
     let ffmpeg = tool_path(&app, "ffmpeg.exe")?;
     let ffprobe = tool_path(&app, "ffprobe.exe")?;
@@ -606,18 +729,19 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         "%(playlist_index)02d - %(title).150B [%(id)s].%(ext)s"
     } else { "%(title).150B [%(id)s].%(ext)s" };
     let output_template = if has_partial_range && !playlist && !chapters_mode {
-        let start_label = request.start_seconds.unwrap_or(0.0) as u64;
-        let end_label = request.end_seconds.unwrap_or(0.0) as u64;
-        format!("%(title).130B - section {}-{} [%(id)s].%(ext)s", start_label, end_label)
+        let start_label = format_time_label(request.start_seconds.unwrap_or(0.0));
+        let end_label = format_time_label(request.end_seconds.unwrap_or(0.0));
+        format!("%(title).130B - [{} - {}] [%(id)s].%(ext)s", start_label, end_label)
     } else { base_template.to_string() };
-    let temp_folder = folder.join(format!(".clipnest-temp-{}", std::process::id()));
+    let queue_id: String = request.queue_id.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-').take(80).collect();
+    let temp_folder = folder.join(if queue_id.is_empty() { format!(".clipnest-temp-{}", std::process::id()) } else { format!(".clipnest-temp-{queue_id}") });
     let staged_output = temp_folder.join("output");
     let staged_temp = temp_folder.join("temp");
     tokio::fs::create_dir_all(&staged_output).await.map_err(|e| format!("Cannot create isolated output folder: {e}"))?;
     tokio::fs::create_dir_all(&staged_temp).await.map_err(|e| format!("Cannot create isolated temporary folder: {e}"))?;
     let mut cmd = Command::new(&exe);
     hide_console(&mut cmd);
-    cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--concurrent-fragments", "4", "--merge-output-format", "mp4", "--ffmpeg-location"])
+    cmd.args(["--newline", "--no-color", "--encoding", "UTF-8", "--continue", "--retries", "3", "--fragment-retries", "3", "--concurrent-fragments", "4", "--http-chunk-size", "10M", "--merge-output-format", "mp4", "--ffmpeg-location"])
         .arg(ffmpeg.parent().unwrap_or(&ffmpeg)).arg("--output").arg(output_template)
         .arg("--paths").arg(format!("home:{}", staged_output.display()))
         .arg("--paths").arg(format!("temp:{}", staged_temp.display()));
@@ -631,7 +755,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         cmd.arg("--playlist-items").arg(selected_indices.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
     } else { cmd.arg("--no-playlist"); }
     if chapters_mode {
-        let _ = app.emit("download-progress", json!({"percent":0.0,"progressKnown":false,"speed":"","eta":"","downloadedBytes":0,"completedChapters":0,"totalChapters":selected_chapters.len(),"stage":format!("Downloading 0 / {} selected chapters",selected_chapters.len())}));
+        let _ = app.emit("download-progress", json!({"percent":0.0,"progressKnown":false,"speed":"","eta":"","downloadedBytes":0,"completedChapters":0,"totalChapters":selected_chapters.len(),"stage":format!("Downloading Chapter 1 of {}; 0 completed",selected_chapters.len())}));
         // One yt-dlp session downloads all requested ranges and uses autonumber
         // to create separate temporary files. This avoids re-extracting the
         // same YouTube metadata once for every chapter.
@@ -640,19 +764,20 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}"));
     }
     if request.quality == "MP3" { cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]); }
-    else { let selector = if has_partial_range || chapters_mode { section_format_selector(&request.quality) } else { video_format_selector(&request.quality) }; cmd.args(["-f", selector]); }
+    else { let selector = if has_partial_range || chapters_mode { section_format_selector(&request.quality) } else { video_format_selector(&request.quality) }; cmd.arg("-f").arg(selector); }
     cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s");
     cmd.arg(&request.url);
     let initial_stage = if chapters_mode { format!("Downloading {} selected chapter(s); section progress may be limited by YouTube", selected_chapters.len()) }
         else if has_partial_range { "Downloading selected time range; section progress may be limited by YouTube".to_string() }
-        else if playlist { format!("Downloading {} selected playlist item(s)", request.selected_playlist_items.len()) }
+        else if playlist { format!("Downloading 1 of {} selected playlist items", request.selected_playlist_items.len()) }
         else { "Downloading media".to_string() };
-    let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":initial_stage}));
+    let _ = app.emit("download-progress", json!({"percent":0.0,"speed":"","eta":"","downloadedBytes":0,"stage":initial_stage,"currentItem":if playlist {1} else {0},"totalItems":if playlist {request.selected_playlist_items.len()} else {0}}));
     let run_result = run_ytdlp_command(&app, &state, cmd, selected_chapters.len(), staged_output.clone()).await;
     let (success, error_lines) = match run_result {
         Ok(result) => result,
-        Err(error) => { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(error); }
+        Err(error) => { if !state.paused.load(Ordering::SeqCst) { let _ = tokio::fs::remove_dir_all(&temp_folder).await; } return Err(error); }
     };
+    if state.paused.load(Ordering::SeqCst) { return Err("Download paused; partial files retained for resume.".into()); }
     if state.cancelled.load(Ordering::SeqCst) { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err("Download cancelled.".into()); }
     if !success {
         let _ = tokio::fs::remove_dir_all(&temp_folder).await;
@@ -709,8 +834,9 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     }
     let _ = tokio::fs::remove_dir_all(&temp_folder).await;
     let _ = app.emit("download-progress", json!({"percent":100.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"completedChapters":selected_chapters.len(),"totalChapters":selected_chapters.len(),"stage":"Download complete"}));
-    let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": finalized_files.len()}));
-    Ok(())
+    let file_paths: Vec<String> = finalized_files.iter().map(|file| file.to_string_lossy().to_string()).collect();
+    let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": file_paths}));
+    Ok(file_paths)
 }
 fn chapter_output_number(path: &PathBuf) -> usize {
     path.file_name().and_then(|name| name.to_str())
@@ -810,14 +936,34 @@ fn parse_progress_field(line: &str, start: &str, end: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_string())
 }
+fn parse_playlist_item_progress(line: &str) -> Option<(usize, usize)> {
+    for marker in ["Downloading item ", "Downloading video ", "Downloading playlist item "] {
+        if let Some(rest) = line.split_once(marker).map(|(_, rest)| rest) {
+            let (current, total) = rest.split_once(" of ")?;
+            let current = current.trim().parse::<usize>().ok()?;
+            let total = total.split_whitespace().next()?.trim_matches(|ch: char| !ch.is_ascii_digit()).parse::<usize>().ok()?;
+            if current > 0 && total > 0 && current <= total { return Some((current, total)); }
+        }
+    }
+    None
+}
 fn emit_output(app: &AppHandle, line: &str) {
+    if let Some((current, total)) = parse_playlist_item_progress(line) {
+        let _ = app.emit("download-progress", json!({"percent":0.0,"progressKnown":false,"currentItem":current,"totalItems":total,"stage":format!("Downloading {current} of {total}")}));
+    }
     // Fallback parser for yt-dlp versions/downloaders that print their normal
     // progress line instead of the custom template marker.
     if line.starts_with("[download]") && line.contains('%') && !line.contains("__CLIPNEST_PROGRESS__") {
         if let Some(percent) = parse_progress_percent(line) {
-            let _ = app.emit("download-progress", json!({"percent":percent,"progressKnown":true,"speed":parse_progress_field(line," at "," ETA ").unwrap_or_default(),"eta":parse_progress_field(line," ETA ","").unwrap_or_default(),"downloadedBytes":0,"stage":"Downloading media"}));
+            let _ = app.emit("download-progress", json!({"percent":percent,"progressKnown":true,"speed":parse_progress_field(line," at "," ETA ").unwrap_or_default(),"eta":parse_progress_field(line," ETA ","").unwrap_or_default(),"downloadedBytes":0,"stage":"Downloading media","currentItem":0,"totalItems":0}));
             return;
         }
+    }
+    if line.contains("[Merger]") || line.contains("[ffmpeg]") || line.contains("[ExtractAudio]") || line.contains("[VideoRemuxer]") {
+        let stage = if line.contains("[ExtractAudio]") { "Preparing your audio file" }
+            else if line.contains("[VideoRemuxer]") { "Finishing video file" }
+            else { "Combining audio and video" };
+        let _ = app.emit("download-progress", json!({"percent":94.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"stage":stage}));
     }
     if let Some(index) = line.find("__CLIPNEST_PROGRESS__") {
         let data = &line[index + "__CLIPNEST_PROGRESS__".len()..];
@@ -829,7 +975,7 @@ fn emit_output(app: &AppHandle, line: &str) {
         let known = percent > 0.0 || total > 0 || estimated > 0;
         let actual_percent = if total > 0 { downloaded as f64 * 100.0 / total as f64 } else if estimated > 0 { downloaded as f64 * 100.0 / estimated as f64 } else { percent };
         let _ = app.emit("download-progress", json!({
-            "percent": actual_percent.clamp(0.0, 100.0), "progressKnown": known,
+            "percent": actual_percent.clamp(0.0, 94.0), "progressKnown": known, "stage": if actual_percent >= 100.0 { "Preparing your file" } else { "Downloading media" },
             "speed": p.get(1).unwrap_or(&"").trim(), "eta": p.get(2).unwrap_or(&"").trim(),
             "downloadedBytes": downloaded, "stage": "Downloading media"
         }));
@@ -837,6 +983,7 @@ fn emit_output(app: &AppHandle, line: &str) {
 }
 #[tauri::command]
 async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> {
+    state.paused.store(false, Ordering::SeqCst);
     state.cancelled.store(true, Ordering::SeqCst);
     let pid = *state.pid.lock().map_err(|_| "Process state is unavailable.")?;
     if let Some(pid) = pid {
@@ -849,24 +996,252 @@ async fn cancel_download(state: State<'_, DownloadState>) -> Result<(), String> 
     Ok(())
 }
 #[tauri::command]
-fn reveal_path(path: String) -> Result<(), String> {
-    let p = PathBuf::from(path);
-    if p.is_file() {
-        Command::new("explorer.exe").arg("/select,").arg(p).spawn().map_err(|e| e.to_string())?;
-    } else {
-        Command::new("explorer.exe").arg(p).spawn().map_err(|e| e.to_string())?;
+async fn pause_download(state: State<'_, DownloadState>) -> Result<(), String> {
+    state.cancelled.store(false, Ordering::SeqCst);
+    state.paused.store(true, Ordering::SeqCst);
+    let pid = *state.pid.lock().map_err(|_| "Process state is unavailable.")?;
+    let Some(pid) = pid else {
+        state.paused.store(false, Ordering::SeqCst);
+        return Err("The download is already finalizing and cannot be paused safely.".into());
+    };
+    let mut cmd = Command::new("taskkill.exe");
+    hide_console(&mut cmd);
+    let status = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status().await
+        .map_err(|e| { state.paused.store(false, Ordering::SeqCst); format!("Could not pause download: {e}") })?;
+    if !status.success() {
+        state.paused.store(false, Ordering::SeqCst);
+        return Err("Windows could not pause the download process.".into());
     }
     Ok(())
 }
+fn explorer_select_argument(path: &PathBuf) -> String {
+    // Explorer's /select switch requires the target to be quoted after the comma
+    // when paths contain spaces or non-ASCII characters.
+    format!("/select,\"{}\"", path.display())
+}
+fn original_caption_language(info: &Value) -> Option<String> {
+    let subtitle_maps = [info.get("subtitles"), info.get("automatic_captions")];
+    if let Some(source) = info.get("language").and_then(Value::as_str) {
+        let base = source.split(['-', '.']).next().unwrap_or(source);
+        if let Some(language) = subtitle_maps.iter().flatten().find_map(|map| map.as_object().and_then(|tracks| {
+            tracks.keys().find(|key| key.as_str() == source || key.as_str() == base || key.starts_with(&format!("{base}-")) || key.starts_with(&format!("{base}."))).cloned()
+        })) { return Some(language); }
+    }
+    // YouTube often marks the source-language track with an `-orig` suffix even
+    // when the extractor cannot determine the video's language metadata.
+    subtitle_maps.iter().flatten().find_map(|map| map.as_object().and_then(|tracks| {
+        tracks.keys().find(|key| key.ends_with("-orig") || key.ends_with(".orig")).cloned()
+    }))
+}
+fn captions_to_text(source: &str, include_timestamps: bool) -> String {
+    let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
+    let mut output = Vec::new();
+    let mut seen_cues = HashSet::new();
+    for block in normalized.split("\n\n") {
+        let lines: Vec<&str> = block.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        if lines.is_empty() || lines[0].starts_with("WEBVTT") { continue; }
+        let timestamp_index = lines.iter().position(|line| line.contains("-->"));
+        let text_start = timestamp_index.map(|index| index + 1).unwrap_or_else(|| if lines[0].chars().all(|ch| ch.is_ascii_digit()) { 1 } else { 0 });
+        let text = lines.iter().skip(text_start).map(|line| {
+            line.replace("<i>", "").replace("</i>", "").replace("<b>", "").replace("</b>", "")
+                .replace("<u>", "").replace("</u>", "").replace("&amp;", "&").replace("&lt;", "<")
+                .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+        }).collect::<Vec<_>>().join(" ");
+        if text.trim().is_empty() { continue; }
+        let normalized_text = text.trim().to_string();
+        // Drop exact duplicate cue records (same text and exact time range), but
+        // retain repeated dialogue/lyrics when the same text appears at a new time.
+        let cue_key = timestamp_index.and_then(|index| lines.get(index))
+            .map(|time| format!("{}|{}", time.replace(',', "."), normalized_text));
+        if cue_key.as_ref().is_some_and(|key| !seen_cues.insert(key.clone())) { continue; }
+        if include_timestamps {
+            if let Some(time) = timestamp_index.and_then(|index| lines.get(index)) {
+                output.push(format!("[{}] {}", time.replace(',', "."), normalized_text));
+                continue;
+            }
+        }
+        output.push(normalized_text);
+    }
+    if output.is_empty() { String::new() } else { output.join("\n") + "\n" }
+}
+#[tauri::command]
+async fn download_captions(app: AppHandle, url: String, folder: String, timestamps: bool) -> Result<Vec<String>, String> {
+    validate_url(&url)?;
+    let metadata = json_from_yt(&app, &url, false).await?;
+    let language = original_caption_language(&metadata).ok_or("This video does not provide captions or a transcript in an identifiable source language.")?;
+    let exe = tool_path(&app, "yt-dlp.exe")?;
+    let deno = tool_path(&app, "deno.exe")?;
+    let output = PathBuf::from(folder);
+    tokio::fs::create_dir_all(&output).await.map_err(|e| format!("Cannot create caption folder: {e}"))?;
+    let staging = output.join(format!(".clipnest-captions-{}", std::process::id()));
+    tokio::fs::create_dir_all(&staging).await.map_err(|e| format!("Cannot create caption staging folder: {e}"))?;
+    let template = staging.join("%(title).150B.%(ext)s");
+    let mut cmd = Command::new(exe);
+    hide_console(&mut cmd);
+    cmd.args(["--no-warnings", "--encoding", "UTF-8", "--skip-download", "--sub-format", "vtt/best", "--convert-subs", "srt", "--sub-langs"])
+        .arg(&language)
+        .arg(if metadata.get("subtitles").and_then(Value::as_object).map(|tracks| tracks.contains_key(&language)).unwrap_or(false) { "--write-subs" } else { "--write-auto-subs" })
+        .arg("--output").arg(template)
+        .arg("--js-runtimes").arg(format!("deno:{}", deno.display()))
+        .arg("--remote-components").arg("ejs:github").arg("--no-playlist").arg(&url);
+    cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+    let result = timeout(Duration::from_secs(300), cmd.output()).await.map_err(|_| "Caption download timed out after 5 minutes.".to_string())?.map_err(|e| format!("Could not start caption downloader: {e}"))?;
+    let command_error = String::from_utf8_lossy(&result.stderr).trim().to_string();
+    // yt-dlp can report a late subtitle HTTP 429 even after writing the caption
+    // successfully. Inspect staged outputs before treating a nonzero exit as failure.
+    let mut staged_captions = Vec::new();
+    for entry in std::fs::read_dir(&staging).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_file() && matches!(path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(), "srt" | "vtt" | "ass" | "lrc") { staged_captions.push(path); }
+    }
+    if staged_captions.is_empty() {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err(if !result.status.success() && !command_error.is_empty() { command_error }
+            else { format!("No original-language captions were available ({language}).") });
+    }
+    staged_captions.sort_by_key(|path| if path.extension().and_then(|e| e.to_str()).map(|ext| ext.eq_ignore_ascii_case("srt")).unwrap_or(false) { 0 } else { 1 });
+    staged_captions.truncate(1); // Keep one selected original-language transcript instead of producing duplicate files.
+    let mut captions = Vec::new();
+    for staged in staged_captions {
+        let content = tokio::fs::read_to_string(&staged).await.map_err(|e| format!("Could not read downloaded captions: {e}"))?;
+        let transcript = captions_to_text(&content, timestamps);
+        if transcript.trim().is_empty() { continue; }
+        let stem = staged.file_stem().and_then(|name| name.to_str()).unwrap_or("transcript");
+        let destination = unique_output_path(output.join(format!("{stem}.txt")));
+        tokio::fs::write(&destination, transcript).await.map_err(|e| format!("Could not save transcript text: {e}"))?;
+        captions.push(destination.to_string_lossy().to_string());
+    }
+    if captions.is_empty() {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err(if !result.status.success() && !command_error.is_empty() { command_error }
+            else { format!("Caption download returned files, but no readable transcript text was found ({language}).") });
+    }
+    let _ = tokio::fs::remove_dir_all(&staging).await;
+    Ok(captions)
+}
+
+fn extractive_summary(transcript: &str, max_sentences: usize) -> String {
+    let stop_words: HashSet<&str> = [
+        "the","a","an","and","or","but","if","then","so","to","of","in","on","at","for","from","by","with","as","is","are","was","were","be","been","being","it","this","that","these","those","i","you","he","she","we","they","them","his","her","our","your","their","not","do","does","did","have","has","had","can","could","will","would","should","just","about","into","than","very",
+        "و","في","من","على","إلى","عن","أن","إن","هو","هي","هذا","هذه","ذلك","التي","الذي","ما","لا","لم","لن","كان","كانت","يكون","مع","كل","ثم","أو","لكن","كما","بعد","قبل","بين","عند","حتى","أنا","نحن","هم","هن","قد","لقد","أي","بعض"
+    ].into_iter().collect();
+    let units: Vec<String> = transcript.split(|ch: char| matches!(ch, '\n' | '.' | '!' | '?' | '؟' | '。' | '！' | '？'))
+        .map(str::trim).filter(|s| s.chars().count() >= 18).map(str::to_string).collect();
+    if units.is_empty() {
+        return transcript.lines().filter(|line| !line.trim().is_empty()).take(max_sentences)
+            .map(|line| format!("- {}", line.trim())).collect::<Vec<_>>().join("\n");
+    }
+    let tokens = |text: &str| -> Vec<String> {
+        text.to_lowercase().split(|ch: char| !ch.is_alphanumeric())
+            .filter(|word| word.chars().count() > 2 && !stop_words.contains(*word))
+            .map(str::to_string).collect()
+    };
+    let mut frequencies: HashMap<String, usize> = HashMap::new();
+    for unit in &units { for word in tokens(unit) { *frequencies.entry(word).or_insert(0) += 1; } }
+    let mut ranked: Vec<(usize, f64)> = units.iter().enumerate().map(|(index, unit)| {
+        let words = tokens(unit);
+        let score = if words.is_empty() { 0.0 } else {
+            words.iter().map(|word| *frequencies.get(word).unwrap_or(&0) as f64).sum::<f64>() / words.len() as f64
+        };
+        (index, score * (1.0 + (words.len().min(24) as f64 / 48.0)))
+    }).collect();
+    ranked.sort_by(|a,b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut selected: Vec<usize> = ranked.into_iter().filter(|(_,score)| *score > 0.0).take(max_sentences).map(|(index,_)|index).collect();
+    if selected.is_empty() { selected=(0..units.len().min(max_sentences)).collect(); }
+    selected.sort_unstable();
+    selected.into_iter().map(|index| format!("- {}", units[index])).collect::<Vec<_>>().join("\n")
+}
+#[tauri::command]
+async fn summarize_video(app: AppHandle, url: String, folder: String) -> Result<Vec<String>, String> {
+    validate_url(&url)?;
+    // Reuse the proven caption-download pipeline; no external AI API or model is used.
+    let transcripts = download_captions(app, url, folder.clone(), false).await?;
+    let transcript_path = transcripts.first().ok_or("Caption download returned no transcript path.")?;
+    let transcript = tokio::fs::read_to_string(transcript_path).await
+        .map_err(|e| format!("Could not read the downloaded transcript: {e}"))?;
+    let summary = extractive_summary(&transcript, 8);
+    if summary.trim().is_empty() { return Err("The transcript did not contain enough text to summarize.".into()); }
+    let source = PathBuf::from(transcript_path);
+    let stem = source.file_stem().and_then(|name| name.to_str()).unwrap_or("video");
+    let destination = unique_output_path(PathBuf::from(folder).join(format!("{stem} - Summary.txt")));
+    let content = format!("ClipNest — Quick Extractive Summary\n\n{summary}\n\nNote: This summary selects relevant transcript sentences. It is not an AI-generated paraphrase.\n");
+    tokio::fs::write(&destination, content).await
+        .map_err(|e| format!("Could not save the summary: {e}"))?;
+    Ok(vec![destination.to_string_lossy().to_string()])
+}
+
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    let p = PathBuf::from(path.replace('/', "\\"));
+    // std Command, not the tokio Command imported at the top of the file.
+    let mut explorer = std::process::Command::new("explorer.exe");
+
+    if p.is_file() {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // raw_arg: Explorer needs /select,"path" exactly, without Rust's escaping.
+            explorer.raw_arg(explorer_select_argument(&p));
+        }
+        #[cfg(not(windows))]
+        explorer.arg(explorer_select_argument(&p));
+    } else if p.is_dir() {
+        explorer.arg(&p);
+    } else if let Some(parent) = p.parent().filter(|parent| parent.is_dir()) {
+        explorer.arg(parent);
+    } else {
+        return Err(format!(
+            "The download file or its destination folder no longer exists: {}",
+            p.display()
+        ));
+    }
+
+    explorer.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
 pub fn run() {
     tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).manage(DownloadState::default()).manage(MetadataCache::default())
-        .invoke_handler(tauri::generate_handler![preview, download, cancel_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
+        .invoke_handler(tauri::generate_handler![preview, download, download_captions, summarize_video, cancel_download, pause_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
         .run(tauri::generate_context!()).expect("error while running ClipNest");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extractive_summary_returns_relevant_transcript_sentences_in_source_order() {
+        let transcript = "Today we discuss gardening.\nGardening requires water and sunlight for healthy plants.\nThe football match starts at seven.\nWater and sunlight help plants grow.";
+        let summary = extractive_summary(transcript, 2);
+        assert!(summary.contains("Gardening requires water and sunlight"));
+        assert!(summary.contains("Water and sunlight help plants grow"));
+        assert!(!summary.contains("football match"));
+    }
+    #[test]
+    fn extractive_summary_handles_short_or_empty_transcripts() {
+        assert!(extractive_summary("", 5).is_empty());
+        assert_eq!(extractive_summary("A short caption cue.", 5), "- A short caption cue");
+    }
+    #[test]
+    fn explorer_select_argument_quotes_unicode_paths_with_spaces() {
+        let path = PathBuf::from(r"C:\Users\Ragheb\Downloads\فيديو جديد.mp4");
+        assert_eq!(explorer_select_argument(&path), r#"/select,"C:\Users\Ragheb\Downloads\فيديو جديد.mp4""#);
+    }
+    #[test]
+    fn transcript_text_removes_timestamps_by_default_and_can_keep_them() {
+        let source = "1\n00:00:01,200 --> 00:00:03,400\nHello <i>world</i> &amp; everyone\n\n2\n00:00:04,000 --> 00:00:05,000\nSecond line\n";
+        assert_eq!(captions_to_text(source, false), "Hello world & everyone\nSecond line\n");
+        assert_eq!(captions_to_text(source, true), "[00:00:01.200 --> 00:00:03.400] Hello world & everyone\n[00:00:04.000 --> 00:00:05.000] Second line\n");
+    }
+    #[test]
+    fn transcript_preserves_repeated_words_at_distinct_times() {
+        let source = "1\n00:00:01,000 --> 00:00:02,000\nRepeated line\n\n2\n00:00:02,000 --> 00:00:03,000\nRepeated line\n\n3\n00:00:03,000 --> 00:00:04,000\nDifferent line\n\n4\n00:00:04,000 --> 00:00:05,000\nRepeated line\n";
+        assert_eq!(captions_to_text(source, false), "Repeated line\nRepeated line\nDifferent line\nRepeated line\n");
+        assert_eq!(captions_to_text(source, true), "[00:00:01.000 --> 00:00:02.000] Repeated line\n[00:00:02.000 --> 00:00:03.000] Repeated line\n[00:00:03.000 --> 00:00:04.000] Different line\n[00:00:04.000 --> 00:00:05.000] Repeated line\n");
+    }
+    #[test]
+    fn transcript_deduplicates_exact_duplicate_caption_cues() {
+        let source = "1\n00:00:01,000 --> 00:00:02,000\nSame cue\n\n1\n00:00:01,000 --> 00:00:02,000\nSame cue\n\n2\n00:00:02,000 --> 00:00:03,000\nSame cue\n";
+        assert_eq!(captions_to_text(source, false), "Same cue\nSame cue\n");
+    }
     #[tokio::test]
     async fn atomic_replace_restores_previous_file_when_activation_fails() {
         let root = std::env::temp_dir().join(format!("clipnest-atomic-rollback-{}", std::process::id()));
@@ -894,6 +1269,26 @@ mod tests {
         assert_eq!(tokio::fs::read(&destination).await.unwrap().as_slice(), b"verified");
         assert!(!tokio::fs::try_exists(&root.join("tool.exe.backup")).await.unwrap());
         let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+    #[test]
+    fn original_caption_language_prefers_metadata_language_and_matches_region_tags() {
+        let info = json!({"language":"en-US","subtitles":{"fr":[{}],"en-orig":[{}]},"automatic_captions":{"es":[{}]}});
+        assert_eq!(original_caption_language(&info).as_deref(), Some("en-orig"));
+    }
+    #[test]
+    fn original_caption_language_detects_original_track_when_source_metadata_is_missing() {
+        let info = json!({"automatic_captions":{"de":[{}],"en-orig":[{}]}});
+        assert_eq!(original_caption_language(&info).as_deref(), Some("en-orig"));
+    }
+    #[test]
+    fn original_caption_language_returns_none_when_no_tracks_exist() {
+        assert_eq!(original_caption_language(&json!({"language":"en"})), None);
+    }
+    #[test]
+    fn partial_filename_time_labels_are_human_readable() {
+        assert_eq!(format_time_label(3583.0), "00.59.43");
+        assert_eq!(format_time_label(7122.0), "01.58.42");
+        assert_eq!(format_time_label(3661.9), "01.01.01");
     }
     #[test]
     fn section_duration_validation_rejects_full_source_and_empty_outputs() {
@@ -996,10 +1391,14 @@ mod tests {
         assert!(expected_hash(sums, "ffmpeg.exe").is_err());
     }
     #[test]
-    fn format_selectors_merge_video_and_audio_without_bv_star() {
-        assert_eq!(video_format_selector("720p"), "bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best");
-        assert_eq!(video_format_selector("Best"), "bestvideo+bestaudio/best");
+    fn format_selectors_prioritize_tv_friendly_h264_aac_and_respect_dynamic_quality_caps() {
+        let selector = video_format_selector("720p");
+        assert!(selector.starts_with("bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a][acodec^=mp4a]"));
+        assert!(selector.contains("best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=720]"));
+        assert!(selector.ends_with("/bestvideo[height<=720]+bestaudio/best[height<=720]/bestvideo+bestaudio/best"));
+        assert!(video_format_selector("1440p").contains("[height<=1440]"));
         assert!(!video_format_selector("1080p").contains("bv*"));
+        assert!(video_format_selector("Best").starts_with("bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]"));
     }
     #[test]
     fn playlist_indices_are_one_based_and_fallback_without_skipping_first_item() {
@@ -1023,6 +1422,17 @@ mod tests {
         assert_eq!(single_sizes["MP3"]["bytes"].as_u64(), Some(1_440_000));
     }
     #[test]
+    fn playlist_size_estimate_prefers_h264_mp4_bitrate_over_higher_vp9_bitrate() {
+        let video = json!({"duration": 60, "formats": [
+            {"height":720,"ext":"mp4","vcodec":"avc1.42001e","acodec":"none","tbr":1000.0},
+            {"height":720,"ext":"webm","vcodec":"vp9","acodec":"none","tbr":2500.0},
+            {"vcodec":"none","acodec":"mp4a.40.2","abr":128.0}
+        ]});
+        let entries = vec![json!({"duration":60}),json!({"duration":120})];
+        let sizes = estimate_sizes(&video, &entries);
+        assert_eq!(sizes["720p"]["bytes"].as_u64(), Some(25_380_000));
+    }
+    #[test]
     fn playlist_estimates_are_based_on_all_durations_and_marked_approximate() {
         let video = json!({"duration": 60, "formats":[{"height":720,"vcodec":"avc1","tbr":1000}]});
         let entries = vec![json!({"duration":60}),json!({"duration":120})];
@@ -1043,11 +1453,34 @@ mod tests {
         assert_eq!(parse_progress_percent("[download] unknown% of 1MiB"), None);
     }
     #[test]
-    fn section_download_prefers_progressive_streams_before_adaptive_pairing() {
+    fn section_download_prefers_progressive_tv_friendly_streams_and_dynamic_caps() {
         let selector = section_format_selector("720p");
-        assert!(selector.starts_with("best[height<=720]"));
-        assert!(selector.contains("bestvideo[height<=720]+bestaudio"));
+        assert!(selector.starts_with("best[ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=720]"));
+        assert!(selector.contains("bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a][acodec^=mp4a]"));
+        assert!(section_format_selector("1440p").contains("[height<=1440]"));
         assert!(!selector.starts_with("bestvideo+bestaudio"));
+    }
+    #[test]
+    fn available_quality_options_only_include_real_video_resolutions() {
+        let info = json!({"formats":[
+            {"height":360,"vcodec":"avc1.42001e","acodec":"mp4a.40.2"},
+            {"height":720,"vcodec":"vp9","acodec":"none"},
+            {"height":720,"vcodec":"avc1","acodec":"none"},
+            {"height":1080,"vcodec":"none","acodec":"mp4a"},
+            {"height":0,"vcodec":"avc1","acodec":"none"}
+        ]});
+        assert_eq!(available_quality_options(&info), vec!["Best", "360p", "720p", "MP3"]);
+    }
+    #[test]
+    fn playlist_item_progress_parses_current_and_total_without_confusing_video_progress() {
+        assert_eq!(parse_playlist_item_progress("[download] Downloading item 3 of 15"), Some((3,15)));
+        assert_eq!(parse_playlist_item_progress("Downloading video 1 of 2"), Some((1,2)));
+        assert_eq!(parse_playlist_item_progress("[download] 45.2% of 100MiB"), None);
+    }
+    #[test]
+    fn explorer_select_argument_keeps_unicode_and_spaces_in_one_switch() {
+        let path = PathBuf::from(r"C:\Users\Test User\Downloads\فيديو test.mp4");
+        assert_eq!(explorer_select_argument(&path), r#"/select,"C:\Users\Test User\Downloads\فيديو test.mp4""#);
     }
     #[test]
     fn final_output_names_strip_only_the_youtube_id_suffix() {

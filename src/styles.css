@@ -162,3 +162,92 @@
 [data-theme="light"] .settings-grid input[type=color],[data-theme="light"] .settings-grid select{background:#fff;border-color:#cbd5e1;color:#172338}
 [data-theme="light"] .settings-tools{border-color:#e2e8f0}
 @media(max-width:620px){.settings-grid{grid-template-columns:1fr}.scale-setting{grid-column:auto}.settings-tools{align-items:flex-start;flex-direction:column}.settings-tools .install-tools-btn{width:100%;justify-content:center}.settings-footer{flex-wrap:wrap}.settings-footer button{flex:1}.settings-toggle span{display:none}}
+
+
+/* User-defined appearance tokens (independent of the built-in light/dark mode). */
+.app { font-family: var(--font-family, "Segoe UI", Arial, sans-serif); }
+.app .card,
+.app .progress-area,
+.app .settings-grid,
+.app .settings-modal { background-color: var(--surface-color); border-color: var(--border-color); }
+.app .settings-modal { color: var(--text); }
+.app .settings-heading p,
+.app .settings-tools p,
+.app .settings-grid > label { color: var(--text); }
+.app .url-input-row input,
+.app .quality-select-wrap select,
+.app .folder-path,
+.app .partial-range input,
+.app .settings-grid select,
+.app .settings-grid input[type=color] { background-color: var(--surface-color); border-color: var(--border-color); color: var(--text); }
+.app .settings-toggle,
+.app .theme-toggle,
+.app .language,
+.app .paste-btn,
+.app .folder-btn,
+.app .selection-actions button,
+.app .section-mode-select button,
+.app .ok-btn { background-color: var(--surface-color); border-color: var(--border-color); color: var(--text); }
+.app .mode.active,
+.app .download-btn,
+.app .install-tools-btn:not(.secondary),
+.app .browse-btn { background: var(--control-color); border-color: var(--control-color); color: #fff; }
+.app .mode.active:hover,
+.app .download-btn:hover:not(:disabled),
+.app .install-tools-btn:not(.secondary):hover:not(:disabled),
+.app .browse-btn:hover { filter: brightness(1.08); }
+.app input[type="checkbox"],
+.app input[type="range"] { accent-color: var(--control-color); }
+.app .progress-track { background-color: var(--border-color); }
+.app .quality-estimates div,
+.app .playlist-list,
+.app .chapter-list,
+.app .playlist-item,
+.app .chapter-item { border-color: var(--border-color); }
+.app .settings-footer .ok-btn { background: var(--surface-color); border-color: var(--border-color); color: var(--text); }
+
+.app .topbar,
+.app .mode-switch { background: var(--surface-color); border-color: var(--border-color); }
+.app .brand-mark,
+.app .section-icon,
+.app .empty-icon,
+.app .setup-mark { background: var(--control-color); color: #fff; }
+.app .quality-estimates div.selected { border-color: var(--control-color); box-shadow: 0 0 0 1px var(--control-color) inset; }
+.app .quality-estimates div.selected span,
+.app .quality-estimates div.selected b,
+.app .order,
+.app .chapter-number,
+.app .brand-dot { color: var(--control-color); }
+
+.caption-download { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+
+
+/* Smart download queue: one active yt-dlp job at a time, with explicit ordering and status. */
+.smart-queue{display:flex;flex-direction:column;gap:12px}.queue-note{margin:0;color:var(--muted);font-size:11px;line-height:1.5}.queue-empty{padding:18px 12px;border:1px dashed var(--line);border-radius:10px;text-align:center;color:var(--muted);font-size:12px}.queue-list{display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto}.queue-item{display:flex;align-items:center;gap:12px;touch-action:pan-y;padding:12px;border:1px solid var(--line);border-radius:11px;background:var(--panel2);min-width:0}.queue-item-main{flex:1;min-width:0}.queue-item-title{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--text)}.queue-item-meta{display:flex;flex-wrap:wrap;gap:8px 12px;margin-top:6px;color:var(--muted);font-size:10px}.queue-item-meta span:last-child{font-weight:700}.queue-progress{height:5px;background:var(--line);border-radius:8px;overflow:hidden;margin-top:9px}.queue-progress-fill{height:100%;background:var(--accent);transition:width .2s}.queue-controls{display:flex;gap:4px;flex-shrink:0}.queue-controls button{width:27px;height:28px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font-size:13px}.queue-controls button:disabled{opacity:.35;cursor:not-allowed}.queue-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.queue-actions .download-btn,.queue-add-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:10px;padding:11px 15px;background:var(--control-color);color:#fff;font-size:11px;font-weight:800}.queue-actions .download-btn:disabled,.queue-add-btn:disabled{opacity:.45;cursor:not-allowed}.queue-paused-note{font-size:11px;color:var(--muted)}.queue-error{display:block;color:#e87979;font-size:10px;margin-top:6px;overflow-wrap:anywhere}.queue-failed{border-color:rgba(220,80,80,.35)}.queue-completed{opacity:.78}.queue-add-btn{background:var(--surface);color:var(--text);border:1px solid var(--border-color)}.download-actions{flex-wrap:wrap}.rtl .queue-item{text-align:right}@media(max-width:620px){.queue-item{align-items:flex-start;gap:7px;padding:10px}.queue-controls{flex-wrap:wrap}.queue-item-meta{gap:5px 8px}}
+
+
+/* Clear queue completion feedback and transcript preferences. */
+.queue-finished-message{display:flex;align-items:center;gap:8px;margin-top:10px;padding:10px 12px;border:1px solid rgba(64,190,145,.32);background:rgba(41,153,115,.10);color:#52cba1;border-radius:10px;font-size:11px;font-weight:700}
+.queue-completed-check{color:#43c99a;flex-shrink:0}
+.caption-timestamp-option{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px;cursor:pointer}
+.caption-timestamp-option input{accent-color:var(--control-color);width:14px;height:14px;margin:0}
+[data-theme="light"] .queue-finished-message{background:#ecfdf5;border-color:#a7f3d0;color:#047857}
+
+.caption-result.success{display:flex;align-items:center;gap:8px;margin-top:8px;padding:10px 12px;border:1px solid rgba(64,190,145,.32);border-radius:10px;background:rgba(41,153,115,.10);color:#52cba1;font-size:11px;font-weight:700;text-align:left}
+.caption-result.success:hover{border-color:rgba(64,190,145,.6);background:rgba(41,153,115,.16)}
+.queue-cancelled{opacity:.72;border-color:rgba(123,151,194,.24)}
+[data-theme="light"] .caption-result.success{background:#ecfdf5;border-color:#a7f3d0;color:#047857}
+
+
+/* URL type is detected automatically; no manual single/playlist mode toggles. */
+.url-input-row{align-items:center}
+.url-type-badge{flex-shrink:0;border:1px solid var(--border-color);background:var(--surface-color);color:var(--text);border-radius:10px;padding:10px 12px;font-size:10px;font-weight:800;white-space:nowrap}
+.url-type-badge.single{border-color:#4e9d84;color:#4bb894}
+.url-type-badge.playlist{border-color:#8b78d5;color:#a995ff}
+.queue-heading-actions{display:flex;align-items:center;gap:9px}
+.clear-queue-btn{border:1px solid var(--border-color);background:var(--surface-color);color:var(--text);border-radius:9px;padding:7px 11px;font-size:10px;font-weight:750}
+.clear-queue-btn:hover{border-color:var(--accent);color:var(--accent)}
+.queue-progress-info{display:block;margin-top:6px;color:var(--muted);font-size:10px;font-weight:650;line-height:1.4}
+[data-theme="light"] .url-type-badge.single{color:#047857;border-color:#a7f3d0;background:#ecfdf5}
+[data-theme="light"] .url-type-badge.playlist{color:#6248cb;border-color:#c4b5fd;background:#f5f3ff}
+@media(max-width:760px){.url-input-row{flex-wrap:wrap}.url-input-row input{flex-basis:100%}.url-type-badge{flex:1;text-align:center}.queue-heading-actions{flex-wrap:wrap;justify-content:flex-end}}
