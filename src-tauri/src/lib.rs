@@ -1119,6 +1119,57 @@ async fn download_captions(app: AppHandle, url: String, folder: String, timestam
     let _ = tokio::fs::remove_dir_all(&staging).await;
     Ok(captions)
 }
+
+fn extractive_summary(transcript: &str, max_sentences: usize) -> String {
+    let stop_words: HashSet<&str> = [
+        "the","a","an","and","or","but","if","then","so","to","of","in","on","at","for","from","by","with","as","is","are","was","were","be","been","being","it","this","that","these","those","i","you","he","she","we","they","them","his","her","our","your","their","not","do","does","did","have","has","had","can","could","will","would","should","just","about","into","than","very",
+        "و","في","من","على","إلى","عن","أن","إن","هو","هي","هذا","هذه","ذلك","التي","الذي","ما","لا","لم","لن","كان","كانت","يكون","مع","كل","ثم","أو","لكن","كما","بعد","قبل","بين","عند","حتى","أنا","نحن","هم","هن","قد","لقد","أي","بعض"
+    ].into_iter().collect();
+    let units: Vec<String> = transcript.split(|ch: char| matches!(ch, '\n' | '.' | '!' | '?' | '؟' | '。' | '！' | '？'))
+        .map(str::trim).filter(|s| s.chars().count() >= 18).map(str::to_string).collect();
+    if units.is_empty() {
+        return transcript.lines().filter(|line| !line.trim().is_empty()).take(max_sentences)
+            .map(|line| format!("- {}", line.trim())).collect::<Vec<_>>().join("\n");
+    }
+    let tokens = |text: &str| -> Vec<String> {
+        text.to_lowercase().split(|ch: char| !ch.is_alphanumeric())
+            .filter(|word| word.chars().count() > 2 && !stop_words.contains(*word))
+            .map(str::to_string).collect()
+    };
+    let mut frequencies: HashMap<String, usize> = HashMap::new();
+    for unit in &units { for word in tokens(unit) { *frequencies.entry(word).or_insert(0) += 1; } }
+    let mut ranked: Vec<(usize, f64)> = units.iter().enumerate().map(|(index, unit)| {
+        let words = tokens(unit);
+        let score = if words.is_empty() { 0.0 } else {
+            words.iter().map(|word| *frequencies.get(word).unwrap_or(&0) as f64).sum::<f64>() / words.len() as f64
+        };
+        (index, score * (1.0 + (words.len().min(24) as f64 / 48.0)))
+    }).collect();
+    ranked.sort_by(|a,b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut selected: Vec<usize> = ranked.into_iter().filter(|(_,score)| *score > 0.0).take(max_sentences).map(|(index,_)|index).collect();
+    if selected.is_empty() { selected=(0..units.len().min(max_sentences)).collect(); }
+    selected.sort_unstable();
+    selected.into_iter().map(|index| format!("- {}", units[index])).collect::<Vec<_>>().join("\n")
+}
+#[tauri::command]
+async fn summarize_video(app: AppHandle, url: String, folder: String) -> Result<Vec<String>, String> {
+    validate_url(&url)?;
+    // Reuse the proven caption-download pipeline; no external AI API or model is used.
+    let transcripts = download_captions(app, url, folder.clone(), false).await?;
+    let transcript_path = transcripts.first().ok_or("Caption download returned no transcript path.")?;
+    let transcript = tokio::fs::read_to_string(transcript_path).await
+        .map_err(|e| format!("Could not read the downloaded transcript: {e}"))?;
+    let summary = extractive_summary(&transcript, 8);
+    if summary.trim().is_empty() { return Err("The transcript did not contain enough text to summarize.".into()); }
+    let source = PathBuf::from(transcript_path);
+    let stem = source.file_stem().and_then(|name| name.to_str()).unwrap_or("video");
+    let destination = unique_output_path(PathBuf::from(folder).join(format!("{stem} - Summary.txt")));
+    let content = format!("ClipNest — Quick Extractive Summary\n\n{summary}\n\nNote: This summary selects relevant transcript sentences. It is not an AI-generated paraphrase.\n");
+    tokio::fs::write(&destination, content).await
+        .map_err(|e| format!("Could not save the summary: {e}"))?;
+    Ok(vec![destination.to_string_lossy().to_string()])
+}
+
 #[tauri::command]
 fn reveal_path(path: String) -> Result<(), String> {
     let p = PathBuf::from(path.replace('/', "\\"));
@@ -1156,6 +1207,19 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extractive_summary_returns_relevant_transcript_sentences_in_source_order() {
+        let transcript = "Today we discuss gardening.\nGardening requires water and sunlight for healthy plants.\nThe football match starts at seven.\nWater and sunlight help plants grow.";
+        let summary = extractive_summary(transcript, 2);
+        assert!(summary.contains("Gardening requires water and sunlight"));
+        assert!(summary.contains("Water and sunlight help plants grow"));
+        assert!(!summary.contains("football match"));
+    }
+    #[test]
+    fn extractive_summary_handles_short_or_empty_transcripts() {
+        assert!(extractive_summary("", 5).is_empty());
+        assert_eq!(extractive_summary("A short caption cue.", 5), "- A short caption cue");
+    }
     #[test]
     fn explorer_select_argument_quotes_unicode_paths_with_spaces() {
         let path = PathBuf::from(r"C:\Users\Ragheb\Downloads\فيديو جديد.mp4");
