@@ -1200,7 +1200,7 @@ fn reveal_path(path: String) -> Result<(), String> {
 }
 pub fn run() {
     tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).manage(DownloadState::default()).manage(MetadataCache::default())
-        .invoke_handler(tauri::generate_handler![preview, download, download_captions, cancel_download, pause_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
+        .invoke_handler(tauri::generate_handler![preview, download, download_captions, summarize_video, cancel_download, pause_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
         .run(tauri::generate_context!()).expect("error while running ClipNest");
 }
 
