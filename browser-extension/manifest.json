@@ -3,6 +3,7 @@
   "name": "ClipNest Browser Downloader",
   "version": "0.1.0",
   "description": "Personal-use YouTube video and MP3 downloads using your local ClipNest tools.",
-  "permissions": ["activeTab", "nativeMessaging"],
+  "permissions": ["activeTab", "nativeMessaging", "storage"],
+  "background": {"service_worker": "background.js"},
   "action": {"default_title": "ClipNest Download", "default_popup": "popup.html"}
 }
