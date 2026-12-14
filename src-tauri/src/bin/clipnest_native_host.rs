@@ -33,8 +33,11 @@ fn tools_directory()->Result<PathBuf,String>{
         .ok_or("ClipNest tools were not found. Open ClipNest Desktop and use Install tools once, then retry.".into())
 }
 fn executable(dir:&Path,name:&str)->Result<PathBuf,String>{let p=dir.join(name);if p.is_file(){Ok(p)}else{Err(format!("ClipNest tool missing: {name}. Open Desktop and repair/install tools."))}}
+#[cfg(windows)] fn hide_console(cmd: &mut Command) { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
+#[cfg(not(windows))] fn hide_console(_cmd: &mut Command) {}
 fn run_metadata(yt:&Path,deno:&Path,url:&str)->Result<Value,String>{
-    let out=Command::new(yt).args(["--dump-single-json","--no-warnings","--no-playlist","--skip-download"])
+    let mut command=Command::new(yt); hide_console(&mut command);
+    let out=command.args(["--dump-single-json","--no-warnings","--no-playlist","--skip-download"])
         .arg("--js-runtimes").arg(format!("deno:{}",deno.display())).args(["--remote-components","ejs:github"]).arg(url).output()
         .map_err(|e|format!("Could not start yt-dlp: {e}"))?;
     if !out.status.success(){return Err(String::from_utf8_lossy(&out.stderr).lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));}
@@ -56,7 +59,7 @@ fn download(w:&Arc<Mutex<io::Stdout>>,id:&Value,tools:&Path,url:&str,quality:&st
     let yt=executable(tools,"yt-dlp.exe")?;let ff=executable(tools,"ffmpeg.exe")?;let deno=executable(tools,"deno.exe")?;
     let profile=env::var_os("USERPROFILE").map(PathBuf::from).ok_or("Windows USERPROFILE unavailable; cannot resolve Downloads.")?;
     let folder=profile.join("Downloads");fs::create_dir_all(&folder).map_err(|e|format!("Cannot create Downloads: {e}"))?;
-    let template=folder.join("%(title).150B [%(id)s].%(ext)s");let mut cmd=Command::new(yt);
+    let template=folder.join("%(title).150B [%(id)s].%(ext)s");let mut cmd=Command::new(yt);hide_console(&mut cmd);
     cmd.args(["--newline","--no-color","--encoding","UTF-8","--continue","--retries","3","--fragment-retries","3","--concurrent-fragments","4","--merge-output-format","mp4"])
         .arg("--ffmpeg-location").arg(ff.parent().unwrap_or(&ff)).arg("--output").arg(template)
         .arg("--js-runtimes").arg(format!("deno:{}",deno.display())).args(["--remote-components","ejs:github","--no-playlist"]);
@@ -65,7 +68,7 @@ fn download(w:&Arc<Mutex<io::Stdout>>,id:&Value,tools:&Path,url:&str,quality:&st
     else{let h=quality.strip_suffix('p').and_then(|v|v.parse::<u32>().ok()).filter(|v|*v>0&&*v<=8640).ok_or("Quality invalid. Preview again and select an available resolution.")?;cmd.arg("-f").arg(format!("bestvideo[height<={h}]+bestaudio/best[height<={h}]"));}
     cmd.args(["--progress-template","download:CLIPNEST_PROGRESS:%(progress._percent_str)s"]).arg("--print").arg("after_move:CLIPNEST_FILE:%(filepath)s").arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child=cmd.spawn().map_err(|e|format!("Could not start yt-dlp: {e}"))?;let stdout=child.stdout.take().ok_or("yt-dlp stdout unavailable")?;let stderr=child.stderr.take().ok_or("yt-dlp stderr unavailable")?;
-    let wo=Arc::clone(w);let io_id=id.clone();let out_thread=thread::spawn(move||{let mut path=String::new();for l in BufReader::new(stdout).lines().map_while(Result::ok){if let Some(p)=l.strip_prefix("CLIPNEST_FILE:"){path=p.trim().to_string();}}path});
+    let out_thread=thread::spawn(move||{let mut path=String::new();for l in BufReader::new(stdout).lines().map_while(Result::ok){if let Some(p)=l.strip_prefix("CLIPNEST_FILE:"){path=p.trim().to_string();}}path});
     let we=Arc::clone(w);let ie=id.clone();let progress_thread=thread::spawn(move||{for l in BufReader::new(stderr).lines().map_while(Result::ok){if let Some(p)=l.strip_prefix("CLIPNEST_PROGRESS:").and_then(parse_progress){let _=send(&we,json!({"id":ie,"type":"progress","percent":p}));}}});
     let status=child.wait().map_err(|e|format!("yt-dlp wait failed: {e}"))?;let path=out_thread.join().map_err(|_|"yt-dlp output reader panicked.")?;progress_thread.join().map_err(|_|"yt-dlp progress reader panicked.")?;
     if !status.success(){return Err("yt-dlp failed. Check video availability, network, or repair/update ClipNest tools.".into());}
