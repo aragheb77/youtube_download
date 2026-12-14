@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: clipnest-browser-extension-\${{ github.ref }}
+  group: clipnest-browser-extension-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   windows:
@@ -16,7 +16,7 @@ jobs:
       - name: Checkout revamp branch
         uses: actions/checkout@v4
         with:
-          ref: \${{ github.ref }}
+          ref: ${{ github.ref }}
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -52,11 +52,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ClipNest-Chrome-Extension-Personal
-          path: \${{ runner.temp }}\ClipNest-Chrome-Extension-Personal.zip
+          path: ${{ runner.temp }}\ClipNest-Chrome-Extension-Personal.zip
           if-no-files-found: error
       - name: Upload native host artifact
         uses: actions/upload-artifact@v4
         with:
           name: ClipNest-Native-Host-Windows
-          path: \${{ runner.temp }}\ClipNest-Native-Host-Windows.zip
+          path: ${{ runner.temp }}\ClipNest-Native-Host-Windows.zip
           if-no-files-found: error
