@@ -1,5 +1,6 @@
 [package]
 name = "clipnest"
+default-run = "clipnest"
 version = "2.1.0"
 description = "A lightweight bilingual Windows video downloader"
 authors = ["Ragheb"]
