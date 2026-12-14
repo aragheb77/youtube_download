@@ -24,7 +24,9 @@ jobs:
       - name: Verify Rust formatting
         run: rustfmt --edition 2021 src-tauri/src/bin/clipnest_native_host.rs
       - name: JavaScript syntax check
-        run: node --check browser-extension/popup.js
+        run: |
+          node --check browser-extension/popup.js
+          node --check browser-extension/background.js
       - name: Install frontend dependencies
         run: npm install
       - name: Generate Tauri icons from the checked-in ClipNest SVG
@@ -44,7 +46,7 @@ jobs:
         run: |
           $manifest = Get-Content "browser-extension/manifest.json" -Raw | ConvertFrom-Json
           if ($manifest.manifest_version -ne 3) { throw "Expected Chrome Manifest V3." }
-          foreach ($file in @("popup.html","popup.css","popup.js","README.md","install-native-host.ps1","uninstall-native-host.ps1")) {
+          foreach ($file in @("popup.html","popup.css","popup.js","background.js","manifest.json","README.md","install-native-host.ps1","uninstall-native-host.ps1")) {
             if (-not (Test-Path "browser-extension/$file" -PathType Leaf)) { throw "Missing package file: $file" }
           }
           $tokens=$null; $errors=$null
