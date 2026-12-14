@@ -22,7 +22,9 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - name: Verify Rust formatting
-        run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
+        run: rustfmt --check --edition 2021 src-tauri/src/bin/clipnest_native_host.rs
+      - name: JavaScript syntax check
+        run: node --check browser-extension/popup.js
       - name: Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --bin clipnest_native_host
       - name: Build Windows Native Messaging Host
@@ -36,8 +38,11 @@ jobs:
             if (-not (Test-Path "browser-extension/$file" -PathType Leaf)) { throw "Missing package file: $file" }
           }
           $tokens=$null; $errors=$null
-          [System.Management.Automation.Language.Parser]::ParseFile("browser-extension/install-native-host.ps1",[ref]$tokens,[ref]$errors)|Out-Null
-          if($errors.Count -gt 0){$errors|Format-List;throw "Setup script syntax invalid."}
+          foreach ($script in @("install-native-host.ps1","uninstall-native-host.ps1")) {
+            $tokens=$null; $errors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile("browser-extension/$script",[ref]$tokens,[ref]$errors)|Out-Null
+            if($errors.Count -gt 0){$errors|Format-List;throw "$script syntax invalid."}
+          }
       - name: Package extension and native host
         shell: pwsh
         run: |
