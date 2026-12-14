@@ -17,25 +17,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
-      - name: Install icon generation dependencies
-        run: python -m pip install --disable-pip-version-check pillow cairosvg
-      - name: Generate Tauri icons from the checked-in ClipNest SVG
-        shell: pwsh
-        run: |
-          @'
-          import io
-          from pathlib import Path
-          import cairosvg
-          from PIL import Image
-
-          source = Path("assets/clipnest.svg").read_bytes()
-          icons = Path("src-tauri/icons")
-          icons.mkdir(parents=True, exist_ok=True)
-          for name, size in (("32x32.png", 32), ("128x128.png", 128), ("128x128@2x.png", 256)):
-              cairosvg.svg2png(bytestring=source, output_width=size, output_height=size, write_to=str(icons / name))
-          png = cairosvg.svg2png(bytestring=source, output_width=256, output_height=256)
-          Image.open(io.BytesIO(png)).convert("RGBA").save(icons / "icon.ico", format="ICO", sizes=[(16,16),(32,32),(48,48),(256,256)])
-          '@ | python -
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -46,6 +27,8 @@ jobs:
         run: node --check browser-extension/popup.js
       - name: Install frontend dependencies
         run: npm install
+      - name: Generate Tauri icons from the checked-in ClipNest SVG
+        run: npx tauri icon assets/clipnest.svg --output src-tauri/icons
       - name: Build existing desktop frontend
         run: npm run build
       - name: Rust unit and regression tests
