@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "ClipNest Browser Downloader",
+  "version": "0.1.0",
+  "description": "Personal-use YouTube video and MP3 downloads using your local ClipNest tools.",
+  "permissions": ["activeTab", "nativeMessaging"],
+  "action": {"default_title": "ClipNest Download", "default_popup": "popup.html"}
+}

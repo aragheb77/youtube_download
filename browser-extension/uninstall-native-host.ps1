@@ -1,0 +1,1 @@
+$key="HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.ragheb.clipnest.browser";if(Test-Path $key){Remove-Item $key -Force};$dir=Join-Path $env:LOCALAPPDATA "ClipNestBrowser";if(Test-Path $dir){Remove-Item $dir -Recurse -Force};Write-Host "ClipNest Native Host unregistered and removed."

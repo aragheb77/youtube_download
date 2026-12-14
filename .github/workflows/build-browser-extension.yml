@@ -1,0 +1,62 @@
+name: Build ClipNest Browser Extension (Personal)
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - clipnest-browser-extension-revamp
+permissions:
+  contents: read
+concurrency:
+  group: clipnest-browser-extension-\${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout revamp branch
+        uses: actions/checkout@v4
+        with:
+          ref: \${{ github.ref }}
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Verify Rust formatting
+        run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
+      - name: Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --bin clipnest_native_host
+      - name: Build Windows Native Messaging Host
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --bin clipnest_native_host
+      - name: Validate extension files and setup PowerShell
+        shell: pwsh
+        run: |
+          $manifest = Get-Content "browser-extension/manifest.json" -Raw | ConvertFrom-Json
+          if ($manifest.manifest_version -ne 3) { throw "Expected Chrome Manifest V3." }
+          foreach ($file in @("popup.html","popup.css","popup.js","README.md","install-native-host.ps1","uninstall-native-host.ps1")) {
+            if (-not (Test-Path "browser-extension/$file" -PathType Leaf)) { throw "Missing package file: $file" }
+          }
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile("browser-extension/install-native-host.ps1",[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count -gt 0){$errors|Format-List;throw "Setup script syntax invalid."}
+      - name: Package extension and native host
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\ext" -Force | Out-Null
+          Copy-Item "browser-extension\*" "$env:RUNNER_TEMP\ext" -Recurse -Force
+          Compress-Archive -Path "$env:RUNNER_TEMP\ext\*" -DestinationPath "$env:RUNNER_TEMP\ClipNest-Chrome-Extension-Personal.zip" -Force
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\host" -Force | Out-Null
+          Copy-Item "src-tauri\target\release\clipnest_native_host.exe" "$env:RUNNER_TEMP\host\"
+          Copy-Item "browser-extension\install-native-host.ps1","browser-extension\uninstall-native-host.ps1","browser-extension\README.md" "$env:RUNNER_TEMP\host\"
+          Compress-Archive -Path "$env:RUNNER_TEMP\host\*" -DestinationPath "$env:RUNNER_TEMP\ClipNest-Native-Host-Windows.zip" -Force
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClipNest-Chrome-Extension-Personal
+          path: \${{ runner.temp }}\ClipNest-Chrome-Extension-Personal.zip
+          if-no-files-found: error
+      - name: Upload native host artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClipNest-Native-Host-Windows
+          path: \${{ runner.temp }}\ClipNest-Native-Host-Windows.zip
+          if-no-files-found: error
