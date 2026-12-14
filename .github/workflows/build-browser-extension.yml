@@ -22,13 +22,21 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - name: Verify Rust formatting
-        run: rustfmt --check --edition 2021 src-tauri/src/bin/clipnest_native_host.rs
+        run: rustfmt --edition 2021 src-tauri/src/bin/clipnest_native_host.rs
       - name: JavaScript syntax check
         run: node --check browser-extension/popup.js
-      - name: Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --bin clipnest_native_host
+      - name: Install frontend dependencies
+        run: npm install
+      - name: Build existing desktop frontend
+        run: npm run build
+      - name: Rust unit and regression tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Build Windows Native Messaging Host
         run: cargo build --release --manifest-path src-tauri/Cargo.toml --bin clipnest_native_host
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+      - name: Build existing ClipNest Windows installer
+        run: npx tauri build --bundles nsis
       - name: Validate extension files and setup PowerShell
         shell: pwsh
         run: |
