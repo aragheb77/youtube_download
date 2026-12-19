@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - clipnest-browser-extension-revamp
   pull_request:
     branches:
       - main
