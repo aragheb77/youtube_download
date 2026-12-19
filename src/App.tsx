@@ -40,7 +40,7 @@ export default function App() {
   const text=t[lang], rtl=lang==="ar";
   const sizeMap=preview?.sizes||{};
   const isFinalizing=/combining audio and video|preparing your audio file|finishing video file|preparing your file|validating downloaded media/i.test(progressStage);
-  const qualityOptions=preview?.qualities?.filter(id=>id!=="Best").map(id=>({id,label:id==="MP3"?"MP3 audio":id}))||[];
+  const qualityOptions=preview?.qualities?.filter(id=>id!=="Best"||!isYoutubeUrl(url)).map(id=>({id,label:id==="MP3"?"MP3 audio":id==="Best"?"Best available":id}))||[];
   const parseTime=(value:string)=>{if(!/^\d{2}:\d{2}:\d{2}$/.test(value))return NaN;const [h,m,sec]=value.split(":").map(Number);if(m>59||sec>59)return NaN;return h*3600+m*60+sec;};
   const maskTime=(value:string)=>{const digits=value.replace(/\D/g,"").slice(0,6);return digits.length>4?`${digits.slice(0,2)}:${digits.slice(2,4)}:${digits.slice(4)}`:digits.length>2?`${digits.slice(0,2)}:${digits.slice(2)}`:digits;};
   const timeValue=(seconds?:number)=>{if(seconds===undefined||!Number.isFinite(seconds))return "";const n=Math.max(0,Math.floor(seconds)),h=Math.floor(n/3600),m=Math.floor((n%3600)/60),sec=n%60;return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(sec).padStart(2,"0")}`;};
