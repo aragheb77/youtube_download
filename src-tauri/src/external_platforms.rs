@@ -122,8 +122,8 @@ pub(super) async fn preview_external(
         external_item_url(&raw_entries[0], &url)
     } else { url.clone() };
     let video = if is_playlist {
-        let first = timeout(Duration::from_secs(45), external_metadata(&app, &first_url, false))
-            .await.ok().and_then(Result::ok).unwrap_or_else(|| raw_entries[0].clone());
+        let first = timeout(Duration::from_secs(45), external_metadata(&app, &first_url, false)).await
+            .map_err(|_| "Could not inspect the first item in this playlist.".to_string())??;
         if let Ok(mut entries) = cache.entries.lock() {
             entries.insert(first_url.trim().to_string(), (std::time::Instant::now(), first.clone()));
         }
@@ -294,7 +294,10 @@ pub(super) async fn download_external(
     }
     files.sort();
     for file in &files {
-        validate_downloaded_media(file, &ffprobe, request.quality == "MP3", None).await?;
+        if let Err(error) = validate_downloaded_media(file, &ffprobe, request.quality == "MP3", None).await {
+            let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+            return Err(format!("Downloaded media failed validation: {error}"));
+        }
     }
     let mut final_paths = Vec::with_capacity(files.len());
     for file in files {
@@ -310,4 +313,26 @@ pub(super) async fn download_external(
     let _ = app.emit("download-progress", json!({"percent":100.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"stage":"Download complete"}));
     let _ = app.emit("download-complete", json!({"folder":folder.to_string_lossy(),"files":final_paths}));
     Ok(final_paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_platform_url_validation_accepts_only_supported_hosts() {
+        assert_eq!(platform_for_url("https://www.facebook.com/watch/?v=123").unwrap(), ExternalPlatform::Facebook);
+        assert_eq!(platform_for_url("https://fb.watch/abc123/").unwrap(), ExternalPlatform::Facebook);
+        assert_eq!(platform_for_url("https://www.dailymotion.com/video/x123").unwrap(), ExternalPlatform::Dailymotion);
+        assert_eq!(platform_for_url("https://dai.ly/x123").unwrap(), ExternalPlatform::Dailymotion);
+        assert!(platform_for_url("https://facebook.com.evil.example/video").is_err());
+        assert!(platform_for_url("https://example.com/?url=facebook.com").is_err());
+        assert!(platform_for_url("file:///C:/video.mp4").is_err());
+    }
+
+    #[test]
+    fn external_format_selector_respects_resolution_cap() {
+        assert!(external_format_selector("720p").contains("[height<=720]"));
+        assert!(external_format_selector("Best").starts_with("bestvideo+bestaudio"));
+    }
 }
