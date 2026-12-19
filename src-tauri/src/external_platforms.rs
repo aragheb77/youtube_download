@@ -6,7 +6,7 @@ use super::{
 };
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Stdio, sync::atomic::Ordering, time::Duration};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tokio::{process::Command, time::timeout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,7 +192,10 @@ pub(super) async fn download_external(
     }
     let has_partial = request.start_seconds.is_some() || request.end_seconds.is_some();
     let metadata = if has_partial || !request.selected_chapters.is_empty() {
-        cached_metadata(&cache, &request.url).unwrap_or(external_metadata(&app, &request.url, false).await?)
+        match cached_metadata(&cache, &request.url) {
+            Some(cached) => cached,
+            None => external_metadata(&app, &request.url, false).await?,
+        }
     } else { json!({}) };
     if has_partial || !request.selected_chapters.is_empty() {
         if !supports_partial_download(&metadata, tool_path(&app, "ffmpeg.exe").is_ok()) {
