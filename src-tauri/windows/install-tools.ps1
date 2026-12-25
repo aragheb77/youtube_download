@@ -102,9 +102,20 @@ function Install-ToolSet {
   }
 }
 try {
-  $ytReleaseForCheck = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest" -Headers $headers
-  $installedYtVersion = if (Test-Tool "yt-dlp.exe" "--version") { (& (Join-Path $toolsDir "yt-dlp.exe") "--version" 2>&1 | Select-Object -First 1).ToString().Trim() } else { "" }
-  $allReady = ($installedYtVersion -eq $ytReleaseForCheck.tag_name) -and (Test-Tool "deno.exe" "--version") -and (Test-Tool "ffmpeg.exe" "-version") -and (Test-Tool "ffprobe.exe" "-version")
+  $allToolsReady = (Test-Tool "yt-dlp.exe" "--version") -and (Test-Tool "deno.exe" "--version") -and (Test-Tool "ffmpeg.exe" "-version") -and (Test-Tool "ffprobe.exe" "--version")
+  $installedYtVersion = if ($allToolsReady) { (& (Join-Path $toolsDir "yt-dlp.exe") "--version" 2>&1 | Select-Object -First 1).ToString().Trim() } else { "" }
+  try {
+    $ytReleaseForCheck = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest" -Headers $headers
+    $latestYtTag = [string]$ytReleaseForCheck.tag_name
+    if (-not $latestYtTag) { throw "Latest yt-dlp nightly tag is missing." }
+  } catch {
+    if ($allToolsReady) {
+      Write-Warning "Could not check the latest yt-dlp nightly version. Keeping the existing verified tools for this app upgrade."
+      exit 0
+    }
+    throw
+  }
+  $allReady = $allToolsReady -and ($installedYtVersion -eq $latestYtTag)
   if ($allReady) {
     Write-Host "All required tools are already installed and working. Skipping tool reinstall during app setup/upgrade." -ForegroundColor Green
     Write-Host "Use ClipNest Settings > Reinstall Download Tools to intentionally repair or update them."
