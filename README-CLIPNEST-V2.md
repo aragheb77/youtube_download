@@ -40,7 +40,7 @@ The application EXE and installer intentionally exclude large third-party media 
 
 ## Third-party tools
 
-Builds download yt-dlp and Deno from their official GitHub releases and FFmpeg essentials from Gyan.dev. Their licenses and notices remain separate from the MIT-licensed ClipNest application. Review and preserve each third-party license when redistributing.
+Builds download yt-dlp nightly and Deno from their official GitHub releases and FFmpeg essentials from Gyan.dev. Their licenses and notices remain separate from the MIT-licensed ClipNest application. Review and preserve each third-party license when redistributing.
 
 ## Legal
 
