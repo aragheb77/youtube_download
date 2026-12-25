@@ -11,8 +11,8 @@ function Download-Verified([string]$Url, [string]$Destination, [string]$Expected
   $actual = (Get-FileHash -Path $Destination -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($actual -ne $ExpectedHash.ToLowerInvariant()) { Remove-Item $Destination -Force -ErrorAction SilentlyContinue; throw "SHA-256 verification failed: $([IO.Path]::GetFileName($Destination))" }
 }
-$ytRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest" -Headers $headers
-$ytBase = "https://github.com/yt-dlp/yt-dlp/releases/download/$($ytRelease.tag_name)"
+$ytRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest" -Headers $headers
+$ytBase = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/$($ytRelease.tag_name)"
 $ytSums = Get-Text "$ytBase/SHA2-256SUMS"
 $ytLine = $ytSums -split "\`n" | Where-Object { $_ -match '\syt-dlp\.exe$' } | Select-Object -First 1
 if (-not $ytLine) { throw "yt-dlp checksum entry is missing." }
