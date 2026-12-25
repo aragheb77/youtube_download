@@ -196,11 +196,11 @@ async fn install_tools(app: AppHandle, force: bool) -> Result<(), String> {
     let dir = tools_dir(&app)?;
     tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
     let client = reqwest::Client::builder().user_agent("ClipNest/2.0").timeout(Duration::from_secs(600)).build().map_err(|e| e.to_string())?;
-    let release: Value = client.get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
+    let release: Value = client.get("https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest")
         .send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?
         .json().await.map_err(|e| format!("Could not read yt-dlp release metadata: {e}"))?;
     let tag = release.get("tag_name").and_then(Value::as_str).ok_or("yt-dlp release tag missing")?;
-    let base = format!("https://github.com/yt-dlp/yt-dlp/releases/download/{tag}");
+    let base = format!("https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/{tag}");
     let yt_path = dir.join("yt-dlp.exe");
     let yt_current = executable_version(&yt_path, "--version").unwrap_or_default();
     if force || yt_current.trim() != tag {
