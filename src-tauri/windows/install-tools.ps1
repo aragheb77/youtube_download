@@ -35,10 +35,10 @@ function Install-ToolSet {
   Write-Host "ClipNest download engine setup" -ForegroundColor Cyan
   Write-Host "The required tools are downloaded and verified before installation."
   Write-Progress -Activity "ClipNest setup" -Status "Checking yt-dlp release..." -PercentComplete 5
-  $ytRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest" -Headers $headers
+  $ytRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest" -Headers $headers
   $ytTag = $ytRelease.tag_name
   if (-not $ytTag) { throw "Could not determine the latest yt-dlp version." }
-  $ytBase = "https://github.com/yt-dlp/yt-dlp/releases/download/$ytTag"
+  $ytBase = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/$ytTag"
   $ytSums = Get-Text "$ytBase/SHA2-256SUMS"
   $ytLine = ($ytSums -split '\r?\n' | Where-Object { $_ -match '\syt-dlp\.exe$' } | Select-Object -First 1)
   if (-not $ytLine) { throw "yt-dlp checksum entry is missing." }
@@ -102,7 +102,9 @@ function Install-ToolSet {
   }
 }
 try {
-  $allReady = (Test-Tool "yt-dlp.exe" "--version") -and (Test-Tool "deno.exe" "--version") -and (Test-Tool "ffmpeg.exe" "-version") -and (Test-Tool "ffprobe.exe" "-version")
+  $ytReleaseForCheck = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest" -Headers $headers
+  $installedYtVersion = if (Test-Tool "yt-dlp.exe" "--version") { (& (Join-Path $toolsDir "yt-dlp.exe") "--version" 2>&1 | Select-Object -First 1).ToString().Trim() } else { "" }
+  $allReady = ($installedYtVersion -eq $ytReleaseForCheck.tag_name) -and (Test-Tool "deno.exe" "--version") -and (Test-Tool "ffmpeg.exe" "-version") -and (Test-Tool "ffprobe.exe" "-version")
   if ($allReady) {
     Write-Host "All required tools are already installed and working. Skipping tool reinstall during app setup/upgrade." -ForegroundColor Green
     Write-Host "Use ClipNest Settings > Reinstall Download Tools to intentionally repair or update them."
