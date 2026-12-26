@@ -790,9 +790,14 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     }
     let has_partial_range = request.start_seconds.is_some() || request.end_seconds.is_some();
     let mut selected_chapters = Vec::<Chapter>::new();
+    let mut chapter_folder_name: Option<String> = None;
     if has_partial_range || !request.selected_chapters.is_empty() {
         let metadata = cached_metadata(&cache, &request.url).unwrap_or(json!({}));
         let metadata = if metadata.as_object().is_some_and(|object| !object.is_empty()) { metadata } else { json_from_yt(&app, &request.url, false).await? };
+        if !request.selected_chapters.is_empty() {
+            let video_title = metadata.get("title").and_then(Value::as_str).unwrap_or("Video");
+            chapter_folder_name = Some(safe_filename_component(video_title, 120));
+        }
         let ffmpeg_available = tool_path(&app, "ffmpeg.exe").is_ok();
         if has_partial_range {
             if !supports_partial_download(&metadata, ffmpeg_available) { return Err("Custom time-range download is not supported for this video source.".into()); }
@@ -919,7 +924,10 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
             Err(error) => { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(format!("Cannot resolve staged output path: {error}")); }
         };
         let relative = if chapters_mode { relative } else { strip_youtube_id_suffix(&relative) };
-        let destination = folder.join(relative);
+        // Keep every chapter from this video together in a title-named folder.
+        // Chapter filenames are numbered below using the original one-based chapter index.
+        let output_root = chapter_folder_name.as_ref().map(|name| folder.join(name)).unwrap_or_else(|| folder.clone());
+        let destination = output_root.join(relative);
         if let Some(parent) = destination.parent() {
             if let Err(error) = tokio::fs::create_dir_all(parent).await { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(format!("Cannot create final output folder: {error}")); }
         }
@@ -1587,6 +1595,11 @@ mod tests {
         assert_eq!(strip_youtube_id_suffix(&with_id), PathBuf::from("playlist/01 - A readable title.mp4"));
         let bracket_title = PathBuf::from("A title [special edition].mp4");
         assert_eq!(strip_youtube_id_suffix(&bracket_title), bracket_title);
+    }
+    #[test]
+    fn chapter_video_folder_names_are_safe_and_have_a_fallback() {
+        assert_eq!(safe_filename_component("A/B: C?", 120), "A-B- C-");
+        assert_eq!(safe_filename_component("...", 120), "Chapter");
     }
 
 }
