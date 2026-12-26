@@ -83,7 +83,7 @@ fn duplicate_download(app: &AppHandle, request: &DownloadRequest) -> Result<Opti
 pub fn record_download(app: &AppHandle, request: &DownloadRequest, files: &[String]) -> Result<(), String> {
     let key = download_fingerprint(request)?;
     let path = download_history_path(app)?;
-    let mut history = read_download_history(&path);
+    let mut history = read_download_history(&path)?;
     let recorded = history.entry(key).or_default();
     for file in files { if !recorded.contains(file) { recorded.push(file.clone()); } }
     write_download_history(&path, &history)
