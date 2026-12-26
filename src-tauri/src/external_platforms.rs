@@ -1,7 +1,7 @@
 use super::{
-    cached_metadata, chapters_from_metadata, collect_media_files, hide_console,
+    cached_metadata, chapters_from_metadata, collect_media_files, duplicate_download, hide_console,
     run_ytdlp_command, supports_partial_download, tool_path, unique_output_path,
-    validate_downloaded_media, Chapter, DownloadRequest, DownloadState, MetadataCache,
+    validate_downloaded_media, record_download, Chapter, DownloadRequest, DownloadState, MetadataCache,
     PlaylistItem, PreviewResult,
 };
 use serde_json::{json, Value};
@@ -177,6 +177,9 @@ pub(super) async fn download_external(
     request: DownloadRequest,
 ) -> Result<Vec<String>, String> {
     platform_for_url(&request.url)?;
+    if let Some(files) = duplicate_download(&app, &request)? {
+        return Err(format!("This download is already completed. Existing file(s): {}. Change the quality or download section, or explicitly confirm re-download.", files.join("; ")));
+    }
     let playlist = request.mode == "playlist";
     if playlist && request.selected_playlist_items.is_empty() {
         return Err("Select at least one playlist item to download.".into());
@@ -310,6 +313,7 @@ pub(super) async fn download_external(
         final_paths.push(destination.to_string_lossy().to_string());
     }
     let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+    if let Err(error) = record_download(&app, &request, &final_paths) { let _ = app.emit("download-log", format!("Download completed, but duplicate history could not be saved: {error}")); }
     let _ = app.emit("download-progress", json!({"percent":100.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"stage":"Download complete"}));
     let _ = app.emit("download-complete", json!({"folder":folder.to_string_lossy(),"files":final_paths}));
     Ok(final_paths)
