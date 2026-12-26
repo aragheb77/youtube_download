@@ -13,6 +13,81 @@ pub struct DownloadState { pid: Mutex<Option<u32>>, cancelled: AtomicBool, pause
 #[derive(Default)]
 pub struct MetadataCache { entries: Mutex<HashMap<String, (Instant, Value)>> }
 
+
+#[derive(Default)]
+pub struct DownloadHistory;
+
+fn download_history_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("download-history.json"))
+}
+
+fn download_fingerprint(request: &DownloadRequest) -> Result<String, String> {
+    let identity = json!({
+        "url": request.url.trim(),
+        "mode": request.mode,
+        "quality": request.quality,
+        "playlistFolder": request.playlist_folder,
+        "numbering": request.numbering,
+        "startSeconds": request.start_seconds,
+        "endSeconds": request.end_seconds,
+        "playlistItems": request.selected_playlist_items,
+        "chapters": request.selected_chapters.iter().map(|c| c.index).collect::<Vec<_>>()
+    });
+    let bytes = serde_json::to_vec(&identity).map_err(|e| e.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn read_download_history(path: &PathBuf) -> HashMap<String, Vec<String>> {
+    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn write_download_history(path: &PathBuf, history: &HashMap<String, Vec<String>>) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(history).map_err(|e| e.to_string())?;
+    let staged = path.with_extension("json.staged");
+    let backup = path.with_extension("json.backup");
+    std::fs::write(&staged, bytes).map_err(|e| format!("Could not stage download history: {e}"))?;
+    if path.exists() {
+        let _ = std::fs::remove_file(&backup);
+        std::fs::rename(path, &backup).map_err(|e| format!("Could not preserve download history: {e}"))?;
+    }
+    if let Err(error) = std::fs::rename(&staged, path) {
+        if backup.exists() { let _ = std::fs::rename(&backup, path); }
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!("Could not save download history: {error}"));
+    }
+    let _ = std::fs::remove_file(backup);
+    Ok(())
+}
+
+fn duplicate_download(app: &AppHandle, request: &DownloadRequest) -> Result<Option<Vec<String>>, String> {
+    if request.force_redownload { return Ok(None); }
+    let key = download_fingerprint(request)?;
+    let path = download_history_path(app)?;
+    let mut history = read_download_history(&path);
+    if let Some(files) = history.get(&key) {
+        let existing: Vec<String> = files.iter().filter(|file| PathBuf::from(file).is_file()).cloned().collect();
+        if !existing.is_empty() && existing.len() == files.len() {
+            return Ok(Some(existing));
+        }
+        history.remove(&key);
+        write_download_history(&path, &history)?;
+    }
+    Ok(None)
+}
+
+pub fn record_download(app: &AppHandle, request: &DownloadRequest, files: &[String]) -> Result<(), String> {
+    let key = download_fingerprint(request)?;
+    let path = download_history_path(app)?;
+    let mut history = read_download_history(&path);
+    history.insert(key, files.to_vec());
+    write_download_history(&path, &history)
+}
+
+#[tauri::command]
+fn check_download_duplicate(app: AppHandle, request: DownloadRequest) -> Result<Option<Vec<String>>, String> {
+    duplicate_download(&app, &request)
+}
+
 fn cached_metadata(cache: &MetadataCache, url: &str) -> Option<Value> {
     cache.entries.lock().ok()?.get(url.trim())
         .filter(|(created, _)| created.elapsed() < Duration::from_secs(600))
@@ -32,7 +107,7 @@ pub struct PreviewResult {
     entries: Vec<PlaylistItem>, chapters: Vec<Chapter>, sizes: Value, video_url: String,
     qualities: Vec<String>, partial_download_supported: bool,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadRequest {
     queue_id: String, url: String, mode: String, quality: String, folder: String,
@@ -40,6 +115,7 @@ pub struct DownloadRequest {
     start_seconds: Option<f64>, end_seconds: Option<f64>,
     #[serde(default)] selected_playlist_items: Vec<usize>,
     #[serde(default)] selected_chapters: Vec<ChapterSelection>,
+    #[serde(default)] force_redownload: bool,
 }
 
 #[cfg(windows)]
@@ -686,6 +762,9 @@ fn choose_folder(current_folder: String) -> Result<Option<String>, String> {
 #[tauri::command]
 async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<'_, MetadataCache>, request: DownloadRequest) -> Result<Vec<String>, String> {
     validate_url(&request.url)?;
+    if let Some(files) = duplicate_download(&app, &request)? {
+        return Err(format!("This download is already completed. Existing file(s): {}. Change the quality or download section, or explicitly confirm re-download.", files.join("; ")));
+    }
     let playlist = request.mode == "playlist";
     if playlist && !request.url.contains("list=") { return Err("This URL does not contain a playlist.".into()); }
     if playlist && request.selected_playlist_items.is_empty() { return Err("Select at least one playlist item to download.".into()); }
@@ -836,6 +915,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     let _ = tokio::fs::remove_dir_all(&temp_folder).await;
     let _ = app.emit("download-progress", json!({"percent":100.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"completedChapters":selected_chapters.len(),"totalChapters":selected_chapters.len(),"stage":"Download complete"}));
     let file_paths: Vec<String> = finalized_files.iter().map(|file| file.to_string_lossy().to_string()).collect();
+    if let Err(error) = record_download(&app, &request, &file_paths) { let _ = app.emit("download-log", format!("Download completed, but duplicate history could not be saved: {error}")); }
     let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": file_paths}));
     Ok(file_paths)
 }
@@ -1200,8 +1280,8 @@ fn reveal_path(path: String) -> Result<(), String> {
     explorer.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 pub fn run() {
-    tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).manage(DownloadState::default()).manage(MetadataCache::default())
-        .invoke_handler(tauri::generate_handler![preview, download, external_platforms::preview_external, external_platforms::download_external, download_captions, summarize_video, cancel_download, pause_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
+    tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).manage(DownloadState::default()).manage(MetadataCache::default()).manage(DownloadHistory::default())
+        .invoke_handler(tauri::generate_handler![preview, download, check_download_duplicate, external_platforms::preview_external, external_platforms::download_external, download_captions, summarize_video, cancel_download, pause_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
         .run(tauri::generate_context!()).expect("error while running ClipNest");
 }
 
