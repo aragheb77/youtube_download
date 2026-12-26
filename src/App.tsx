@@ -11,7 +11,7 @@ type AppStyle = CSSProperties & { "--ui-scale": number; "--accent": string; "--b
 type Item = { id: string; index: number; title: string; duration?: number; url: string };
 type Chapter = { index: number; title: string; start_seconds: number; end_seconds: number };
 type Preview = { partial_download_supported:boolean; title: string; channel: string; duration?: number; thumbnail?: string; is_playlist: boolean; playlist_title?: string; playlist_count: number; entries: Item[]; chapters: Chapter[]; sizes: Record<string,{bytes:number;approximate:boolean}>; video_url: string; qualities: string[] };
-type QueueRequest = { queueId:string; url:string; mode:Mode; quality:string; folder:string; playlistFolder:boolean; numbering:boolean; startSeconds:number|null; endSeconds:number|null; selectedPlaylistItems:number[]; selectedChapters:Chapter[] };
+type QueueRequest = { queueId:string; url:string; mode:Mode; quality:string; folder:string; playlistFolder:boolean; numbering:boolean; startSeconds:number|null; endSeconds:number|null; selectedPlaylistItems:number[]; selectedChapters:Chapter[]; forceRedownload?:boolean };
 type QueueItem = { id:string; title:string; url:string; quality:string; size:number; request:QueueRequest; status:"waiting"|"downloading"|"paused"|"completed"|"failed"|"cancelled"; percent:number; stage:string; bytes:number; error?:string; files?:string[] };
 const t = {
   en: {brand:"ClipNest",tagline:"A calmer way to save your videos",single:"Single video",playlist:"Playlist",singleType:"Single video",playlistType:"Playlist",clearQueue:"Clear queue",url:"Video link",paste:"Paste",preview:"Content preview",loading:"Getting your preview…",pasteHint:"Paste a video or playlist link to see details and quality estimates.",quality:"Quality",folder:"Save to",choose:"Choose folder",listFolder:"Create playlist folder",numbering:"Prefix files with playlist order",start:"Download",cancel:"Cancel download",ready:"Ready when you are",previewError:"Could not load preview",size:"Estimated size",approx:"approx.",playlistCount:"videos",more:"Playlist videos",first:"First video preview",done:"Download complete",doneMsg:"Your files have been saved.",browse:"Browse downloaded files",ok:"OK",busy:"Downloading",speed:"Speed",eta:"Time left",dataTransferred:"Media downloaded",legal:"Only download content you own or are authorized to save.",confirmCancel:"Stop the current download?",invalid:"Enter a supported YouTube, Facebook, or Dailymotion link.",chooseQuality:"Choose a quality",singleHint:"One video will be downloaded.",playlistHint:"The playlist will be downloaded in order.",totalEstimate:"Playlist total estimate",selectAll:"Select all",deselectAll:"Deselect all",selectedCount:"selected",chapterMode:"Choose chapters",customRange:"Custom time range",chapters:"Video chapters",waiting:"Waiting for link",failed:"Download failed",language:"Switch language",setupTitle:"Set up download engine",setupText:"ClipNest automatically checks and installs missing or outdated tools on first launch, then keeps them locally.",installTools:"Install required tools",installingTools:"Installing tools…",toolProgress:"Tool setup",sizeNote:"Playlist estimates use the first video’s matching format bitrate and total durations; actual sizes vary per item.",themeLight:"Light mode",themeDark:"Dark mode",settings:"Settings",close:"Close",uiScale:"UI scale (text & controls)",accentColor:"Accent color",backgroundColor:"Background color",textColor:"Text color",resetSettings:"Reset appearance",downloadTools:"Download tools",repairToolsText:"Repair or reinstall yt-dlp, Deno, FFmpeg and FFprobe.",progressUnknown:"Downloading…",chaptersCompleted:"Chapters completed",theme:"Theme",fontFamily:"Font family",fontColor:"Font color",controlColor:"Primary controls color",surfaceColor:"Panel / card color",borderColor:"Border color",queueTitle:"Smart download queue",addQueue:"Add to queue",startQueue:"Start queue",pauseQueue:"Pause queue",resumeQueue:"Resume queue",removeQueue:"Remove",moveUp:"Move up",moveDown:"Move down",retryQueue:"Retry",queueEmpty:"Queue is empty. Add a video or playlist to get started.",queued:"Queued",queueActive:"Downloading",queueDone:"Completed",queueCancelled:"Cancelled",openFolder:"Open containing folder and select file",queueFailed:"Failed",queuePaused:"Paused after current download",queueWait:"Waiting",queueEstimate:"Estimated size",queueNote:"Downloads run one at a time to balance bandwidth and avoid unnecessary parallel requests.",queueFinished:"Queue finished — {done} completed, {failed} failed.",captionTimestamps:"Keep timestamps in transcript.",summarizeVideo:"Summarize video (free, local)",summarizingVideo:"Creating summary…",summarySaved:"Summary saved — click to open file" },
@@ -99,14 +99,39 @@ export default function App() {
   async function startDownload(){
     // One Download action: enqueue the current request and start the sequential
     // runner if idle. While it is running, later links are automatically queued.
-    if(addCurrentToQueue()&&!queueRunningRef.current)await startQueue();
+    if(await addCurrentToQueue()&&!queueRunningRef.current)await startQueue();
   }
-  function addCurrentToQueue(){
+  async function addCurrentToQueue(){
     if(!toolsReady){setToolsError("Install the required tools before downloading.");return false;}
     if(!preview||!validUrl||!quality||!folder){setPreviewError(!folder?(lang==="ar"?"اختار مجلد الحفظ الأول.":"Choose a download folder first."):!quality?text.chooseQuality:text.invalid);return false;}
     if(mode==="playlist"&&selectedPlaylistItems.length===0){setPreviewError(lang==="ar"?"اختار فيديو واحد على الأقل من القائمة.":"Select at least one playlist item to download.");return false;}
     if(partialEnabled&&(!preview.partial_download_supported||mode!=="single"||!partialRangeValid||(sectionMode==="chapters"&&selectedChapters.length===0))){setPreviewError(lang==="ar"?"أدخل وقت بداية ونهاية صحيحين. النهاية لازم تكون بعد البداية وداخل مدة الفيديو.":"Enter a valid start and end time. End must be after start and within the video duration.");return false;}
     const queueId=`q-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;const request:QueueRequest={queueId,url:url.trim(),mode,quality,folder,playlistFolder:mode==="playlist"&&playlistFolder,numbering:mode==="playlist"&&numbering,startSeconds:partialEnabled&&sectionMode==="range"?partialStartSeconds:null,endSeconds:partialEnabled&&sectionMode==="range"?partialEndSeconds:null,selectedPlaylistItems:mode==="playlist"?[...selectedPlaylistItems]:[],selectedChapters:partialEnabled&&sectionMode==="chapters"?(preview.chapters||[]).filter(ch=>selectedChapters.includes(ch.index)):[]};
+    const duplicateInQueue=queueItemsRef.current.some(item=>
+      ["waiting","downloading","paused","completed"].includes(item.status)
+      && item.request.url.trim()===request.url
+      && item.request.mode===request.mode
+      && item.request.quality===request.quality
+      && item.request.startSeconds===request.startSeconds
+      && item.request.endSeconds===request.endSeconds
+      && item.request.playlistFolder===request.playlistFolder
+      && item.request.numbering===request.numbering
+      && JSON.stringify(item.request.selectedPlaylistItems)===JSON.stringify(request.selectedPlaylistItems)
+      && JSON.stringify(item.request.selectedChapters.map(ch=>ch.index))===JSON.stringify(request.selectedChapters.map(ch=>ch.index))
+    );
+    let duplicateOnDisk:string[]|null=null;
+    try{duplicateOnDisk=await invoke<string[]|null>("check_download_duplicate",{request});}
+    catch(error){setPreviewError((lang==="ar"?"تعذر التحقق من سجل التنزيلات: ":"Could not check download history: ")+String(error));return false;}
+    if(duplicateInQueue||duplicateOnDisk){
+      const location=duplicateOnDisk?.join("\n")||"";
+      const message=(lang==="ar"
+        ?"نفس الفيديو بنفس إعدادات التنزيل موجود بالفعل في القائمة أو تم تنزيله سابقًا. "
+        :"This URL has already been queued or downloaded with the same settings. ")
+        +(location?(lang==="ar"?"\n\nالملفات الحالية:\n":"\n\nExisting file(s):\n")+location:"")
+        +(lang==="ar"?"\n\nهل تريد إعادة تنزيله رغم وجود نسخة سابقة؟":"\n\nDo you want to download it again anyway?");
+      if(!window.confirm(message))return false;
+      request.forceRedownload=true;
+    }else request.forceRedownload=false;
     const selectedDuration=mode==="playlist"?preview.entries.filter(entry=>selectedPlaylistItems.includes(entry.index)).reduce((sum,entry)=>sum+Math.max(0,entry.duration||0),0):preview.duration||0;
     const fullDuration=mode==="playlist"?preview.entries.reduce((sum,entry)=>sum+Math.max(0,entry.duration||0),0):preview.duration||0;
     const ratio=partialEnabled?partialEstimateRatio:mode==="playlist"&&fullDuration>0?Math.min(1,selectedDuration/fullDuration):1;
