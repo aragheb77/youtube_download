@@ -42,6 +42,7 @@ fn read_download_history(path: &PathBuf) -> HashMap<String, Vec<String>> {
 }
 
 fn write_download_history(path: &PathBuf, history: &HashMap<String, Vec<String>>) -> Result<(), String> {
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| format!("Could not create download history directory: {e}"))?; }
     let bytes = serde_json::to_vec_pretty(history).map_err(|e| e.to_string())?;
     let staged = path.with_extension("json.staged");
     let backup = path.with_extension("json.backup");
@@ -98,7 +99,7 @@ fn cached_metadata(cache: &MetadataCache, url: &str) -> Option<Value> {
 pub struct PlaylistItem { id: String, index: usize, title: String, duration: Option<f64>, url: String }
 #[derive(Serialize, Clone)]
 pub struct Chapter { index: usize, title: String, start_seconds: f64, end_seconds: f64 }
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct ChapterSelection { index: usize }
 #[derive(Serialize)]
 pub struct PreviewResult {
