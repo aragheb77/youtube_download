@@ -37,8 +37,12 @@ fn download_fingerprint(request: &DownloadRequest) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-fn read_download_history(path: &PathBuf) -> HashMap<String, Vec<String>> {
-    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+fn read_download_history(path: &PathBuf) -> Result<HashMap<String, Vec<String>>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("Download history is unreadable; refusing to bypass duplicate protection: {e}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(error) => Err(format!("Could not read download history: {error}")),
+    }
 }
 
 fn write_download_history(path: &PathBuf, history: &HashMap<String, Vec<String>>) -> Result<(), String> {
@@ -64,9 +68,9 @@ fn duplicate_download(app: &AppHandle, request: &DownloadRequest) -> Result<Opti
     if request.force_redownload { return Ok(None); }
     let key = download_fingerprint(request)?;
     let path = download_history_path(app)?;
-    let mut history = read_download_history(&path);
+    let mut history = read_download_history(&path)?;
     if let Some(files) = history.get(&key) {
-        let existing: Vec<String> = files.iter().filter(|file| PathBuf::from(file).is_file()).cloned().collect();
+        let existing: Vec<String> = files.iter().filter(|file| PathBuf::from(file.as_str()).is_file()).cloned().collect();
         if !existing.is_empty() && existing.len() == files.len() {
             return Ok(Some(existing));
         }
@@ -80,7 +84,8 @@ pub fn record_download(app: &AppHandle, request: &DownloadRequest, files: &[Stri
     let key = download_fingerprint(request)?;
     let path = download_history_path(app)?;
     let mut history = read_download_history(&path);
-    history.insert(key, files.to_vec());
+    let recorded = history.entry(key).or_default();
+    for file in files { if !recorded.contains(file) { recorded.push(file.clone()); } }
     write_download_history(&path, &history)
 }
 
