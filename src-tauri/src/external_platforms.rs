@@ -1,7 +1,7 @@
 use super::{
     cached_metadata, chapters_from_metadata, collect_media_files, duplicate_download, hide_console,
     run_ytdlp_command, supports_partial_download, tool_path, unique_output_path,
-    validate_downloaded_media, record_download, Chapter, DownloadRequest, DownloadState, MetadataCache,
+    validate_downloaded_media, record_download, DownloadRequest, DownloadState, MetadataCache,
     PlaylistItem, PreviewResult,
 };
 use serde_json::{json, Value};
