@@ -111,7 +111,7 @@ pub struct PreviewResult {
     title: String, channel: String, duration: Option<f64>, thumbnail: Option<String>,
     is_playlist: bool, playlist_title: Option<String>, playlist_count: usize,
     entries: Vec<PlaylistItem>, chapters: Vec<Chapter>, sizes: Value, video_url: String,
-    qualities: Vec<String>, partial_download_supported: bool,
+    qualities: Vec<String>, partial_download_supported: bool, chapters_download_supported: bool,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -404,6 +404,12 @@ fn supports_partial_download(video: &Value, ffmpeg_available: bool) -> bool {
             url_ok && has_media && matches!(protocol, "http" | "https")
         }))
 }
+fn supports_chapter_download(video: &Value, ffmpeg_available: bool) -> bool {
+    ffmpeg_available
+        && video.get("duration").and_then(Value::as_f64).is_some_and(|duration| duration > 1.0)
+        && !chapters_from_metadata(video).is_empty()
+}
+
 fn chapters_from_metadata(info: &Value) -> Vec<Chapter> {
     let raw = info.get("chapters").and_then(Value::as_array).cloned().unwrap_or_default();
     let duration = info.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
@@ -659,8 +665,11 @@ async fn preview(app: AppHandle, cache: State<'_, MetadataCache>, url: String, m
     let sizes = estimate_sizes(&video, if want_list { &raw_entries } else { &[] });
     // Keep partial download conservative and share the same capability rule
     // with the command handler so the UI cannot bypass backend validation.
+    let ffmpeg_available = tool_path(&app, "ffmpeg.exe").is_ok();
     let partial_download_supported = !is_playlist
-        && supports_partial_download(&video, tool_path(&app, "ffmpeg.exe").is_ok());
+        && supports_partial_download(&video, ffmpeg_available);
+    let chapters_download_supported = !is_playlist
+        && supports_chapter_download(&video, ffmpeg_available);
     Ok(PreviewResult {
         title: video.get("title").and_then(Value::as_str).unwrap_or("Video").to_string(),
         channel: video.get("channel").or_else(|| video.get("uploader")).and_then(Value::as_str).unwrap_or("").to_string(),
@@ -668,7 +677,7 @@ async fn preview(app: AppHandle, cache: State<'_, MetadataCache>, url: String, m
         thumbnail: video.get("thumbnail").and_then(Value::as_str).map(str::to_string),
         is_playlist, playlist_title: meta.get("title").and_then(Value::as_str).map(str::to_string),
         playlist_count: raw_entries.len(), entries, chapters, sizes, video_url: first_url,
-        qualities: available_quality_options(&video), partial_download_supported,
+        qualities: available_quality_options(&video), partial_download_supported, chapters_download_supported,
     })
 }
 #[tauri::command]
@@ -784,10 +793,13 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     if has_partial_range || !request.selected_chapters.is_empty() {
         let metadata = cached_metadata(&cache, &request.url).unwrap_or(json!({}));
         let metadata = if metadata.as_object().is_some_and(|object| !object.is_empty()) { metadata } else { json_from_yt(&app, &request.url, false).await? };
-        if !supports_partial_download(&metadata, tool_path(&app, "ffmpeg.exe").is_ok()) { return Err("Partial download is not supported for this video source.".into()); }
-        let duration = metadata.get("duration").and_then(Value::as_f64);
-        if has_partial_range { validate_partial_range(request.start_seconds, request.end_seconds, duration, playlist)?; }
-        else {
+        let ffmpeg_available = tool_path(&app, "ffmpeg.exe").is_ok();
+        if has_partial_range {
+            if !supports_partial_download(&metadata, ffmpeg_available) { return Err("Custom time-range download is not supported for this video source.".into()); }
+            let duration = metadata.get("duration").and_then(Value::as_f64);
+            validate_partial_range(request.start_seconds, request.end_seconds, duration, playlist)?;
+        } else {
+            if !supports_chapter_download(&metadata, ffmpeg_available) { return Err("Chapter downloads require valid chapter metadata and an available FFmpeg installation.".into()); }
             let available = chapters_from_metadata(&metadata);
             if available.is_empty() { return Err("This video does not expose chapter metadata. Use the custom start/end range instead.".into()); }
             for wanted in &request.selected_chapters {
