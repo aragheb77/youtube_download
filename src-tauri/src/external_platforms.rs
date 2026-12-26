@@ -160,6 +160,7 @@ pub(super) async fn preview_external(
         video_url: first_url,
         qualities: super::available_quality_options(&video),
         partial_download_supported: partial,
+        chapters_download_supported: false,
     })
 }
 
