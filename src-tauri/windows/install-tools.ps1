@@ -21,7 +21,24 @@ function Get-Sha256([string]$Manifest) {
   if (-not $match.Success) { throw "A valid SHA-256 checksum was not found." }
   return $match.Groups[1].Value.ToLowerInvariant()
 }
+function Format-MB([double]$Bytes) { return ("{0:N2} MB" -f ($Bytes / 1MB)) }
+function Get-RemoteSizeMB([string]$Url) {
+  try {
+    $response = Invoke-WebRequest -Uri $Url -Method Head -Headers $headers -UseBasicParsing -TimeoutSec 30
+    if ($response.Headers["Content-Length"]) { return (Format-MB ([double]$response.Headers["Content-Length"])) }
+  } catch { }
+  return "size unavailable"
+}
+function Write-VersionStatus([string]$Tool, [string]$Installed, [string]$Latest, [bool]$Current) {
+  $installedLabel = if ($Installed) { $Installed } else { "Not installed / unusable" }
+  $latestLabel = if ($Latest) { $Latest } else { "Could not check" }
+  $status = if ($Current) { "Up to date — no download" } elseif ($Latest) { "Update required" } else { "Preserving installed version" }
+  $color = if ($Current) { "Green" } elseif ($Latest) { "Yellow" } else { "DarkYellow" }
+  Write-Host ("{0}: Installed [{1}] | Latest [{2}] | {3}" -f $Tool,$installedLabel,$latestLabel,$status) -ForegroundColor $color
+}
 function Download-Verified([string]$Url, [string]$Destination, [string]$ExpectedHash) {
+  $sizeLabel = Get-RemoteSizeMB $Url
+  Write-Host ("Downloading {0} ({1})" -f [IO.Path]::GetFileName($Destination),$sizeLabel) -ForegroundColor Cyan
   Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing -TimeoutSec 900
   $actual = (Get-FileHash -Path $Destination -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($actual -ne $ExpectedHash.ToLowerInvariant()) {
@@ -161,6 +178,18 @@ try {
     Write-Warning "Could not check FFmpeg latest build; preserving existing FFmpeg and FFprobe executables."
   }
 
+  Write-Host ""
+  Write-Host "Tool version comparison" -ForegroundColor Cyan
+  if ($ytTag) { Write-VersionStatus "yt-dlp" $ytLine $ytTag (Test-Version $ytLine $ytTag "yt-dlp") } else { Write-VersionStatus "yt-dlp" $ytLine $null $false }
+  if ($denoTag) { Write-VersionStatus "Deno" $denoLine $denoTag (Test-Version $denoLine $denoTag.TrimStart('v') "Deno") } else { Write-VersionStatus "Deno" $denoLine $null $false }
+  if ($ffVersion) {
+    Write-VersionStatus "FFmpeg" $ffmpegLine $ffVersion (Test-Version $ffmpegLine $ffVersion "FFmpeg")
+    Write-VersionStatus "FFprobe" $ffprobeLine $ffVersion (Test-Version $ffprobeLine $ffVersion "FFmpeg")
+  } else {
+    Write-VersionStatus "FFmpeg" $ffmpegLine $null $false
+    Write-VersionStatus "FFprobe" $ffprobeLine $null $false
+  }
+  Write-Host ""
   if ($ytTag) {
     if (Test-Version $ytLine $ytTag "yt-dlp") { Write-Host "[yt-dlp] Current: $ytTag (no download)." -ForegroundColor Green }
     else { Install-YtDlp $ytTag }
