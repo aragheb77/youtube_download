@@ -950,11 +950,12 @@ fn chapter_output_number(path: &PathBuf) -> usize {
         .and_then(|number| number.parse::<usize>().ok())
         .unwrap_or(usize::MAX)
 }
-fn chapter_output_filename(chapter: &Chapter, source: &PathBuf, is_mp3: bool) -> String {
+fn chapter_output_filename(chapter: &Chapter, source: &PathBuf, is_mp3: bool, numbering: bool) -> String {
     let title = safe_filename_component(&chapter.title, 100);
     let extension = source.extension().and_then(|value| value.to_str())
         .unwrap_or(if is_mp3 { "mp3" } else { "mp4" });
-    format!("{:02} - {}.{}", chapter.index, title, extension)
+    if numbering { format!("{:02} - {}.{}", chapter.index, title, extension) }
+    else { format!("{}.{}", title, extension) }
 }
 fn collect_media_files(root: &PathBuf) -> Result<Vec<PathBuf>, String> {
     fn visit(directory: &PathBuf, found: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -1607,7 +1608,12 @@ mod tests {
         assert_eq!(safe_filename_component("...", 120), "Chapter");
     }
     #[test]
-    fn chapter_output_filename_can_omit_numbering() {\n        let chapter = Chapter { index: 3, title: "A/B: C?".into(), start_seconds: 0.0, end_seconds: 10.0 };\n        assert_eq!(chapter_output_filename(&chapter, &PathBuf::from("section.mp4"), false, false), "A-B- C-.mp4");\n    }\n    #[test]\n    fn chapter_output_files_start_with_a_two_digit_one_based_number() {
+    fn chapter_output_filename_can_omit_numbering() {
+        let chapter = Chapter { index: 3, title: "A/B: C?".into(), start_seconds: 0.0, end_seconds: 10.0 };
+        assert_eq!(chapter_output_filename(&chapter, &PathBuf::from("section.mp4"), false, false), "A-B- C-.mp4");
+    }
+    #[test]
+    fn chapter_output_files_start_with_a_two_digit_one_based_number() {
         let chapter = Chapter { index: 3, title: "A/B: C?".into(), start_seconds: 0.0, end_seconds: 10.0 };
         assert_eq!(chapter_output_filename(&chapter, &PathBuf::from("section.mp4"), false, true), "03 - A-B- C-.mp4");
         let first = Chapter { index: 1, title: "Introduction".into(), start_seconds: 0.0, end_seconds: 10.0 };
