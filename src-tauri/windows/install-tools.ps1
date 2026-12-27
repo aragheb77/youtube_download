@@ -44,7 +44,7 @@ function Test-Version([string]$InstalledLine, [string]$Expected, [string]$Tool) 
   if (-not $InstalledLine) { return $false }
   switch ($Tool) {
     "yt-dlp" { return ($InstalledLine -eq $Expected) }
-    "Deno" { return ($InstalledLine -match ('^deno\s+v?' + [regex]::Escape($Expected) + '$')) }
+    "Deno" { return ($InstalledLine -match ('^deno\s+v?' + [regex]::Escape($Expected) + '(\s|$)')) }
     default { return ($InstalledLine -match [regex]::Escape($Expected)) }
   }
 }
