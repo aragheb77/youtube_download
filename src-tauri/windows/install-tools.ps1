@@ -7,8 +7,9 @@ $tempRoot = Join-Path $env:TEMP ("ClipNest-Tools-" + [guid]::NewGuid().ToString(
 $stage = Join-Path $tempRoot "stage"
 $backup = Join-Path $tempRoot "backup"
 New-Item -ItemType Directory -Force -Path $stage,$backup,$toolsDir | Out-Null
-$headers = @{ "User-Agent" = "ClipNest-Installer/2.0"; "Accept" = "application/vnd.github+json" }
+$headers = @{ "User-Agent" = "ClipNest-Installer/2.1"; "Accept" = "application/vnd.github+json" }
 $nl = [Environment]::NewLine
+
 function Get-Text([string]$Url) {
   $response = Invoke-WebRequest -Uri $Url -Headers $headers -UseBasicParsing -TimeoutSec 180
   $content = $response.Content
@@ -23,118 +24,175 @@ function Get-Sha256([string]$Manifest) {
 function Download-Verified([string]$Url, [string]$Destination, [string]$ExpectedHash) {
   Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing -TimeoutSec 900
   $actual = (Get-FileHash -Path $Destination -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($actual -ne $ExpectedHash.ToLowerInvariant()) { Remove-Item $Destination -Force -ErrorAction SilentlyContinue; throw "SHA-256 verification failed for $([IO.Path]::GetFileName($Destination))." }
+  if ($actual -ne $ExpectedHash.ToLowerInvariant()) {
+    Remove-Item $Destination -Force -ErrorAction SilentlyContinue
+    throw "SHA-256 verification failed for $([IO.Path]::GetFileName($Destination))."
+  }
 }
-function Test-Tool([string]$Name, [string]$Argument) {
+function Get-ToolVersion([string]$Name, [string]$Argument) {
   $path = Join-Path $toolsDir $Name
-  if (-not (Test-Path $path -PathType Leaf)) { return $false }
-  try { $output = & $path $Argument 2>&1; return ($LASTEXITCODE -eq 0 -and [bool]($output -join "")) } catch { return $false }
-}
-function Install-ToolSet {
-  Write-Host ""
-  Write-Host "ClipNest download engine setup" -ForegroundColor Cyan
-  Write-Host "The required tools are downloaded and verified before installation."
-  Write-Progress -Activity "ClipNest setup" -Status "Checking yt-dlp release..." -PercentComplete 5
-  $ytRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest" -Headers $headers
-  $ytTag = $ytRelease.tag_name
-  if (-not $ytTag) { throw "Could not determine the latest yt-dlp version." }
-  $ytBase = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/$ytTag"
-  $ytSums = Get-Text "$ytBase/SHA2-256SUMS"
-  $ytLine = ($ytSums -split '\r?\n' | Where-Object { $_ -match '\syt-dlp\.exe$' } | Select-Object -First 1)
-  if (-not $ytLine) { throw "yt-dlp checksum entry is missing." }
-  Download-Verified "$ytBase/yt-dlp.exe" (Join-Path $stage "yt-dlp.exe") (Get-Sha256 $ytLine)
-  Write-Progress -Activity "ClipNest setup" -Status "Downloading and verifying yt-dlp..." -PercentComplete 20
-  Write-Host "[1/4] yt-dlp: downloaded and SHA-256 verified." -ForegroundColor Green
-  $denoRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/denoland/deno/releases/latest" -Headers $headers
-  $denoAssetName = "deno-x86_64-pc-windows-msvc.zip"
-  $denoAsset = $denoRelease.assets | Where-Object { $_.name -eq $denoAssetName } | Select-Object -First 1
-  if (-not $denoAsset) { throw "Deno Windows x64 release asset is missing." }
-  Write-Progress -Activity "ClipNest setup" -Status "Downloading Deno JavaScript runtime..." -PercentComplete 30
-  $denoChecksumUrl = "https://github.com/denoland/deno/releases/download/$($denoRelease.tag_name)/$denoAssetName.sha256sum"
-  $denoHash = Get-Sha256 (Get-Text $denoChecksumUrl)
-  $denoZip = Join-Path $tempRoot $denoAssetName
-  Download-Verified $denoAsset.browser_download_url $denoZip $denoHash
-  Expand-Archive -Path $denoZip -DestinationPath (Join-Path $tempRoot "deno") -Force
-  Copy-Item (Join-Path $tempRoot "deno\deno.exe") (Join-Path $stage "deno.exe") -Force
-  $ffUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
-  $ffHash = Get-Sha256 (Get-Text "$ffUrl.sha256")
-  $ffZip = Join-Path $tempRoot "ffmpeg-release-essentials.zip"
-  Download-Verified $ffUrl $ffZip $ffHash
-  Write-Progress -Activity "ClipNest setup" -Status "Extracting FFmpeg and its runtime libraries..." -PercentComplete 65
-  $ffExtract = Join-Path $tempRoot "ffmpeg"
-  Expand-Archive -Path $ffZip -DestinationPath $ffExtract -Force
-  $ffmpegSource = Get-ChildItem -Path $ffExtract -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
-  if (-not $ffmpegSource) { throw "FFmpeg archive did not contain ffmpeg.exe." }
-  foreach ($name in @("ffmpeg.exe","ffprobe.exe")) {
-    $source = Join-Path $ffmpegSource.Directory.FullName $name
-    if (-not (Test-Path $source)) { throw "FFmpeg archive did not contain $name." }
-    Copy-Item $source (Join-Path $stage $name) -Force
-  }
-  # Gyan's essentials build ships runtime DLLs beside the executables.
-  # Copy them too so FFmpeg runs after installation without a global PATH.
-  Get-ChildItem -Path $ffmpegSource.Directory.FullName -Filter "*.dll" -File | ForEach-Object {
-    Copy-Item $_.FullName (Join-Path $stage $_.Name) -Force
-  }
-  Write-Host "[3/4] FFmpeg: archive verified and extracted." -ForegroundColor Green
-  Write-Progress -Activity "ClipNest setup" -Status "Validating all executables..." -PercentComplete 82
-  foreach ($entry in @(@("yt-dlp.exe","--version"),@("deno.exe","--version"),@("ffmpeg.exe","-version"),@("ffprobe.exe","-version"))) {
-    $exe = Join-Path $stage $entry[0]
-    $output = & $exe $entry[1] 2>&1
-    if ($LASTEXITCODE -ne 0 -or -not ($output -join "")) { throw "The downloaded $($entry[0]) failed its executable check." }
-  }
-  Write-Progress -Activity "ClipNest setup" -Status "Installing verified tools..." -PercentComplete 92
-  $names = @(Get-ChildItem -Path $stage -File | ForEach-Object { $_.Name })
+  if (-not (Test-Path $path -PathType Leaf)) { return $null }
   try {
-    foreach ($name in $names) {
-      $old = Join-Path $toolsDir $name
-      if (Test-Path $old) { Move-Item $old (Join-Path $backup $name) -Force }
-      Move-Item (Join-Path $stage $name) (Join-Path $toolsDir $name) -Force
-    }
-  } catch {
-    foreach ($name in $names) {
+    $output = & $path $Argument 2>&1
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $line = ($output | Select-Object -First 1).ToString().Trim()
+    if (-not $line) { return $null }
+    return $line
+  } catch { return $null }
+}
+function Test-Version([string]$InstalledLine, [string]$Expected, [string]$Tool) {
+  if (-not $InstalledLine) { return $false }
+  switch ($Tool) {
+    "yt-dlp" { return ($InstalledLine -eq $Expected) }
+    "Deno" { return ($InstalledLine -match ('^deno\s+v?' + [regex]::Escape($Expected) + '$')) }
+    default { return ($InstalledLine -match [regex]::Escape($Expected)) }
+  }
+}
+function Install-StagedFiles([string[]]$Names) {
+  $moved = @()
+  try {
+    foreach ($name in $Names) {
       $old = Join-Path $toolsDir $name
       $saved = Join-Path $backup $name
-      # Remove newly installed files even when no previous version existed.
-      Remove-Item $old -Force -ErrorAction SilentlyContinue
+      if (Test-Path $old) { Move-Item $old $saved -Force }
+      Move-Item (Join-Path $stage $name) $old -Force
+      $moved += $name
+    }
+  } catch {
+    foreach ($name in $Names) {
+      $old = Join-Path $toolsDir $name
+      $saved = Join-Path $backup $name
+      if ($moved -contains $name) { Remove-Item $old -Force -ErrorAction SilentlyContinue }
       if (Test-Path $saved) { Move-Item $saved $old -Force }
     }
     throw
   }
 }
+function Install-YtDlp([string]$Tag) {
+  $base = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/$Tag"
+  $sums = Get-Text "$base/SHA2-256SUMS"
+  $line = ($sums -split '\r?\n' | Where-Object { $_ -match '\syt-dlp\.exe$' } | Select-Object -First 1)
+  if (-not $line) { throw "yt-dlp checksum entry is missing." }
+  Download-Verified "$base/yt-dlp.exe" (Join-Path $stage "yt-dlp.exe") (Get-Sha256 $line)
+  $output = & (Join-Path $stage "yt-dlp.exe") "--version" 2>&1
+  if ($LASTEXITCODE -ne 0 -or (($output | Select-Object -First 1).ToString().Trim() -ne $Tag)) { throw "Downloaded yt-dlp did not report expected version $Tag." }
+  Install-StagedFiles @("yt-dlp.exe")
+  Write-Host "[yt-dlp] Updated to $Tag." -ForegroundColor Green
+}
+function Install-Deno($Release) {
+  $tag = [string]$Release.tag_name
+  $assetName = "deno-x86_64-pc-windows-msvc.zip"
+  $asset = $Release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+  if (-not $asset) { throw "Deno Windows x64 release asset is missing." }
+  $checksumUrl = "https://github.com/denoland/deno/releases/download/$tag/$assetName.sha256sum"
+  $hash = Get-Sha256 (Get-Text $checksumUrl)
+  $zip = Join-Path $tempRoot $assetName
+  Download-Verified $asset.browser_download_url $zip $hash
+  Expand-Archive -Path $zip -DestinationPath (Join-Path $tempRoot "deno") -Force
+  Copy-Item (Join-Path $tempRoot "deno\deno.exe") (Join-Path $stage "deno.exe") -Force
+  $output = & (Join-Path $stage "deno.exe") "--version" 2>&1
+  $line = ($output | Select-Object -First 1).ToString().Trim()
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Version $line $tag.TrimStart('v') "Deno")) { throw "Downloaded Deno did not report expected version $tag." }
+  Install-StagedFiles @("deno.exe")
+  Write-Host "[Deno] Updated to $tag." -ForegroundColor Green
+}
+function Install-FfmpegBundle([string]$Version) {
+  $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+  $hash = Get-Sha256 (Get-Text "$url.sha256")
+  $zip = Join-Path $tempRoot "ffmpeg-release-essentials.zip"
+  Download-Verified $url $zip $hash
+  $extract = Join-Path $tempRoot "ffmpeg"
+  Expand-Archive -Path $zip -DestinationPath $extract -Force
+  $source = Get-ChildItem -Path $extract -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+  if (-not $source) { throw "FFmpeg archive did not contain ffmpeg.exe." }
+  foreach ($name in @("ffmpeg.exe","ffprobe.exe")) {
+    $file = Join-Path $source.Directory.FullName $name
+    if (-not (Test-Path $file)) { throw "FFmpeg archive did not contain $name." }
+    Copy-Item $file (Join-Path $stage $name) -Force
+    $flag = if ($name -eq "ffmpeg.exe") { "-version" } else { "-version" }
+    $output = & (Join-Path $stage $name) $flag 2>&1
+    $line = ($output | Select-Object -First 1).ToString().Trim()
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Version $line $Version "FFmpeg")) { throw "Downloaded $name did not report expected FFmpeg build $Version." }
+  }
+  $dllNames = @()
+  Get-ChildItem -Path $source.Directory.FullName -Filter "*.dll" -File | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $stage $_.Name) -Force
+    $dllNames += $_.Name
+  }
+  Install-StagedFiles (@("ffmpeg.exe","ffprobe.exe") + $dllNames)
+  Write-Host "[FFmpeg/FFprobe] Updated together to build $Version." -ForegroundColor Green
+}
+
 try {
-  $allToolsReady = (Test-Tool "yt-dlp.exe" "--version") -and (Test-Tool "deno.exe" "--version") -and (Test-Tool "ffmpeg.exe" "-version") -and (Test-Tool "ffprobe.exe" "--version")
-  $installedYtVersion = if ($allToolsReady) { (& (Join-Path $toolsDir "yt-dlp.exe") "--version" 2>&1 | Select-Object -First 1).ToString().Trim() } else { "" }
+  Write-Host "Checking installed tool versions independently..." -ForegroundColor Cyan
+
+  $ytLine = Get-ToolVersion "yt-dlp.exe" "--version"
+  $denoLine = Get-ToolVersion "deno.exe" "--version"
+  $ffmpegLine = Get-ToolVersion "ffmpeg.exe" "-version"
+  $ffprobeLine = Get-ToolVersion "ffprobe.exe" "-version"
+
+  $ytTag = $null
   try {
-    $ytReleaseForCheck = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest" -Headers $headers
-    $latestYtTag = [string]$ytReleaseForCheck.tag_name
-    if (-not $latestYtTag) { throw "Latest yt-dlp nightly tag is missing." }
+    $ytRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest" -Headers $headers
+    $ytTag = [string]$ytRelease.tag_name
+    if (-not $ytTag) { throw "Latest yt-dlp version is unavailable." }
   } catch {
-    if ($allToolsReady) {
-      Write-Warning "Could not check the latest yt-dlp nightly version. Keeping the existing verified tools for this app upgrade."
-      exit 0
+    if (-not $ytLine) { throw "yt-dlp is missing/unusable and its latest version cannot be checked: $($_.Exception.Message)" }
+    Write-Warning "Could not check yt-dlp latest version; preserving its existing executable."
+  }
+
+  $denoRelease = $null
+  $denoTag = $null
+  try {
+    $denoRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/denoland/deno/releases/latest" -Headers $headers
+    $denoTag = [string]$denoRelease.tag_name
+    if (-not $denoTag) { throw "Latest Deno version is unavailable." }
+  } catch {
+    if (-not $denoLine) { throw "Deno is missing/unusable and its latest version cannot be checked: $($_.Exception.Message)" }
+    Write-Warning "Could not check Deno latest version; preserving its existing executable."
+  }
+
+  $ffVersion = $null
+  try {
+    $ffVersion = Get-Text "https://www.gyan.dev/ffmpeg/builds/release-version"
+    if (-not $ffVersion -or $ffVersion -notmatch '^\d+(\.\d+)+$') { throw "FFmpeg release version metadata was invalid." }
+  } catch {
+    if (-not $ffmpegLine -or -not $ffprobeLine) { throw "FFmpeg/FFprobe are missing or unusable and the latest build cannot be checked: $($_.Exception.Message)" }
+    Write-Warning "Could not check FFmpeg latest build; preserving existing FFmpeg and FFprobe executables."
+  }
+
+  if ($ytTag) {
+    if (Test-Version $ytLine $ytTag "yt-dlp") { Write-Host "[yt-dlp] Current: $ytTag (no download)." -ForegroundColor Green }
+    else { Install-YtDlp $ytTag }
+  } elseif (-not $ytLine) { throw "yt-dlp is not installed." }
+
+  if ($denoTag) {
+    if (Test-Version $denoLine $denoTag.TrimStart('v') "Deno") { Write-Host "[Deno] Current: $denoTag (no download)." -ForegroundColor Green }
+    else { Install-Deno $denoRelease }
+  } elseif (-not $denoLine) { throw "Deno is not installed." }
+
+  if ($ffVersion) {
+    $ffmpegCurrent = Test-Version $ffmpegLine $ffVersion "FFmpeg"
+    $ffprobeCurrent = Test-Version $ffprobeLine $ffVersion "FFmpeg"
+    if ($ffmpegCurrent -and $ffprobeCurrent) { Write-Host "[FFmpeg] Current: $ffVersion (no download)." -ForegroundColor Green }
+    else {
+      if (-not $ffmpegCurrent) { Write-Host "[FFmpeg] Missing, unusable, or outdated; updating FFmpeg bundle." -ForegroundColor Yellow }
+      if (-not $ffprobeCurrent) { Write-Host "[FFprobe] Missing, unusable, or outdated; updating shared FFmpeg bundle." -ForegroundColor Yellow }
+      Install-FfmpegBundle $ffVersion
     }
-    throw
+  } elseif (-not $ffmpegLine -or -not $ffprobeLine) { throw "FFmpeg or FFprobe is not installed." }
+
+  foreach ($entry in @(@("yt-dlp.exe","--version"),@("deno.exe","--version"),@("ffmpeg.exe","-version"),@("ffprobe.exe","-version"))) {
+    if (-not (Test-Tool $entry[0] $entry[1])) { throw "Final verification failed for $($entry[0])." }
   }
-  $allReady = $allToolsReady -and ($installedYtVersion -eq $latestYtTag)
-  if ($allReady) {
-    Write-Host "All required tools are already installed and working. Skipping tool reinstall during app setup/upgrade." -ForegroundColor Green
-    Write-Host "Use ClipNest Settings > Reinstall Download Tools to intentionally repair or update them."
-    exit 0
+  Write-Host "All four tools passed final executable verification." -ForegroundColor Green
+  if (-not $nonInteractive) {
+    [System.Windows.Forms.MessageBox]::Show("ClipNest download tools were checked individually. Only outdated or missing tools were downloaded.","ClipNest",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
   }
-  while ($true) {
-    try {
-      Install-ToolSet
-      Write-Progress -Activity "ClipNest setup" -Completed
-      Write-Host "[4/4] Installation complete. All tools passed executable checks." -ForegroundColor Green
-      if (-not $nonInteractive) {
-        [System.Windows.Forms.MessageBox]::Show("ClipNest download engine was installed and verified successfully.","ClipNest",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
-      }
-      exit 0
-    } catch {
-      if ($nonInteractive) { throw }
-      $message = "Could not install ClipNest download tools." + $nl + $nl + $_.Exception.Message + $nl + $nl + "Check your internet connection and choose Retry, or Cancel to stop installation."
-      $choice = [System.Windows.Forms.MessageBox]::Show($message,"ClipNest - Download engine",[System.Windows.Forms.MessageBoxButtons]::RetryCancel,[System.Windows.Forms.MessageBoxIcon]::Error)
-      if ($choice -ne [System.Windows.Forms.DialogResult]::Retry) { exit 1 }
-    }
-  }
+  exit 0
+} catch {
+  if ($nonInteractive) { throw }
+  $message = "Could not verify or update ClipNest download tools." + $nl + $nl + $_.Exception.Message + $nl + $nl + "Check your internet connection and run the installer again."
+  [System.Windows.Forms.MessageBox]::Show($message,"ClipNest - Download engine",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+  exit 1
 } finally { Remove-Item $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
