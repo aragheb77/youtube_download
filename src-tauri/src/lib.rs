@@ -796,7 +796,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         let metadata = if metadata.as_object().is_some_and(|object| !object.is_empty()) { metadata } else { json_from_yt(&app, &request.url, false).await? };
         if !request.selected_chapters.is_empty() {
             let video_title = metadata.get("title").and_then(Value::as_str).unwrap_or("Video");
-            chapter_folder_name = Some(safe_filename_component(video_title, 120));
+            if request.playlist_folder { chapter_folder_name = Some(safe_filename_component(video_title, 120)); }
         }
         let ffmpeg_available = tool_path(&app, "ffmpeg.exe").is_ok();
         if has_partial_range {
@@ -899,7 +899,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         if files.len() != selected_chapters.len() { return Err(format!("Requested {} chapters, but yt-dlp completed {} section files. Some selected chapters may have failed.", selected_chapters.len(), files.len())); }
         let mut renamed = Vec::with_capacity(files.len());
         for (file, chapter) in files.iter().zip(selected_chapters.iter()) {
-            let target = staged_output.join(chapter_output_filename(chapter, file, request.quality == "MP3"));
+            let target = staged_output.join(chapter_output_filename(chapter, file, request.quality == "MP3", request.numbering));
             let target = unique_output_path(target);
             std::fs::rename(file, &target).map_err(|e| format!("Could not rename chapter {} output: {e}", chapter.index))?;
             renamed.push(target);
@@ -1607,11 +1607,11 @@ mod tests {
         assert_eq!(safe_filename_component("...", 120), "Chapter");
     }
     #[test]
-    fn chapter_output_files_start_with_a_two_digit_one_based_number() {
+    fn chapter_output_filename_can_omit_numbering() {\n        let chapter = Chapter { index: 3, title: "A/B: C?".into(), start_seconds: 0.0, end_seconds: 10.0 };\n        assert_eq!(chapter_output_filename(&chapter, &PathBuf::from("section.mp4"), false, false), "A-B- C-.mp4");\n    }\n    #[test]\n    fn chapter_output_files_start_with_a_two_digit_one_based_number() {
         let chapter = Chapter { index: 3, title: "A/B: C?".into(), start_seconds: 0.0, end_seconds: 10.0 };
-        assert_eq!(chapter_output_filename(&chapter, &PathBuf::from("section.mp4"), false), "03 - A-B- C-.mp4");
+        assert_eq!(chapter_output_filename(&chapter, &PathBuf::from("section.mp4"), false, true), "03 - A-B- C-.mp4");
         let first = Chapter { index: 1, title: "Introduction".into(), start_seconds: 0.0, end_seconds: 10.0 };
-        assert_eq!(chapter_output_filename(&first, &PathBuf::from("section.m4a"), true), "01 - Introduction.m4a");
+        assert_eq!(chapter_output_filename(&first, &PathBuf::from("section.m4a"), true, true), "01 - Introduction.m4a");
     }
 
 }
