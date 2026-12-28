@@ -1,4 +1,5 @@
 mod external_platforms;
+mod audio_language;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use futures_util::StreamExt;
@@ -1313,7 +1314,7 @@ fn reveal_path(path: String) -> Result<(), String> {
 }
 pub fn run() {
     tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).manage(DownloadState::default()).manage(MetadataCache::default()).manage(DownloadHistory::default())
-        .invoke_handler(tauri::generate_handler![preview, download, check_download_duplicate, external_platforms::preview_external, external_platforms::download_external, download_captions, summarize_video, cancel_download, pause_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
+        .invoke_handler(tauri::generate_handler![preview, download, audio_language::inspect_audio_tracks, audio_language::download_with_audio_language, check_download_duplicate, external_platforms::preview_external, external_platforms::download_external, download_captions, summarize_video, cancel_download, pause_download, default_folder, choose_folder, reveal_path, tools_status, install_tools])
         .run(tauri::generate_context!()).expect("error while running ClipNest");
 }
 
