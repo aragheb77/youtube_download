@@ -65,6 +65,18 @@ function Test-Version([string]$InstalledLine, [string]$Expected, [string]$Tool) 
     default { return ($InstalledLine -match [regex]::Escape($Expected)) }
   }
 }
+function Test-Tool([string]$Name, [string]$Argument) {
+  $path = Join-Path $toolsDir $Name
+  if (-not (Test-Path $path -PathType Leaf)) { return $false }
+  try {
+    $output = & $path $Argument 2>&1
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $line = ($output | Select-Object -First 1).ToString().Trim()
+    return [bool]$line
+  } catch {
+    return $false
+  }
+}
 function Install-StagedFiles([string[]]$Names) {
   $moved = @()
   try {
