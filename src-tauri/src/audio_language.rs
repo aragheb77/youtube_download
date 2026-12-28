@@ -1,0 +1,132 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{path::PathBuf, time::Duration};
+use tauri::{AppHandle, Manager};
+use tokio::process::Command;
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AudioTrack {
+    format_id: String,
+    language: String,
+    label: String,
+    is_original: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioDownloadRequest {
+    url: String,
+    folder: String,
+    quality: String,
+    format_id: String,
+}
+
+fn tool(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
+    let path = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("tools").join(name);
+    if path.is_file() { Ok(path) } else { Err(format!("Required tool is missing: {name}. Install or repair the download tools first.")) }
+}
+
+fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+}
+
+fn is_youtube_url(value: &str) -> bool {
+    let value = value.trim().to_ascii_lowercase();
+    value.starts_with("https://www.youtube.com/") || value.starts_with("https://youtube.com/")
+        || value.starts_with("https://m.youtube.com/") || value.starts_with("https://music.youtube.com/")
+        || value.starts_with("https://youtu.be/")
+}
+
+fn audio_tracks(info: &Value) -> Vec<AudioTrack> {
+    let original_language = info.get("language").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    let mut tracks: Vec<AudioTrack> = Vec::new();
+    let Some(formats) = info.get("formats").and_then(Value::as_array) else { return tracks; };
+    for format in formats {
+        let audio = format.get("acodec").and_then(Value::as_str).unwrap_or("none");
+        let video = format.get("vcodec").and_then(Value::as_str).unwrap_or("none");
+        if audio == "none" || video != "none" { continue; }
+        let Some(id) = format.get("format_id").and_then(Value::as_str) else { continue; };
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) { continue; }
+        let language = format.get("language").and_then(Value::as_str).unwrap_or("").trim();
+        let note = format.get("format_note").and_then(Value::as_str).unwrap_or("");
+        let track = format.get("audio_track");
+        let track_name = track.and_then(|v| v.get("display_name")).and_then(Value::as_str).unwrap_or("");
+        let track_id = track.and_then(|v| v.get("id")).and_then(Value::as_str).unwrap_or("");
+        let lang = if !language.is_empty() { language.to_string() } else if !track_id.is_empty() { track_id.to_string() } else { "und".to_string() };
+        let original = (!original_language.is_empty() && (lang.eq_ignore_ascii_case(&original_language)
+            || lang.split('-').next().unwrap_or("").eq_ignore_ascii_case(original_language.split('-').next().unwrap_or(""))))
+            || note.to_ascii_lowercase().contains("original");
+        let label = if !track_name.is_empty() { format!("{track_name} ({lang})") }
+            else if lang == "und" { format!("Audio track ({id})") } else { lang.clone() };
+        if !tracks.iter().any(|existing| existing.format_id == id) {
+            tracks.push(AudioTrack { format_id: id.to_string(), language: lang, label, is_original: original });
+        }
+    }
+    tracks.sort_by(|a,b| b.is_original.cmp(&a.is_original).then_with(|| a.label.cmp(&b.label)));
+    tracks
+}
+
+#[tauri::command]
+pub async fn inspect_audio_tracks(app: AppHandle, url: String) -> Result<Vec<AudioTrack>, String> {
+    if !is_youtube_url(&url) { return Err("Audio language selection currently supports YouTube videos only.".into()); }
+    let yt = tool(&app, "yt-dlp.exe")?;
+    let deno = tool(&app, "deno.exe")?;
+    let mut command = Command::new(yt);
+    hide_console(&mut command);
+    command.args(["--no-warnings", "--dump-single-json", "--no-playlist", "--js-runtimes"])
+        .arg(format!("deno:{}", deno.display())).args(["--remote-components", "ejs:github", &url]);
+    let output = tokio::time::timeout(Duration::from_secs(120), command.output()).await
+        .map_err(|_| "Audio track inspection timed out.".to_string())?
+        .map_err(|e| format!("Could not start audio track inspection: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let info: Value = serde_json::from_slice(&output.stdout).map_err(|e| format!("Could not parse audio track metadata: {e}"))?;
+    Ok(audio_tracks(&info))
+}
+
+#[tauri::command]
+pub async fn download_with_audio_language(app: AppHandle, request: AudioDownloadRequest) -> Result<Vec<String>, String> {
+    if !is_youtube_url(&request.url) { return Err("Audio language selection currently supports YouTube videos only.".into()); }
+    if request.format_id.is_empty() || !request.format_id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        return Err("The selected audio track identifier is invalid.".into());
+    }
+    let yt = tool(&app, "yt-dlp.exe")?;
+    let deno = tool(&app, "deno.exe")?;
+    let ffmpeg = tool(&app, "ffmpeg.exe")?;
+    let folder = PathBuf::from(&request.folder);
+    tokio::fs::create_dir_all(&folder).await.map_err(|e| format!("Could not create download folder: {e}"))?;
+    let quality = match request.quality.as_str() {
+        "Best" | "" => String::new(),
+        value if value.ends_with('p') && value[..value.len()-1].parse::<u32>().is_ok() => value[..value.len()-1].to_string(),
+        _ => return Err("Unsupported video quality for audio-language download.".into()),
+    };
+    let video_selector = if quality.is_empty() { "bestvideo".to_string() } else { format!("bestvideo[height<={quality}]") };
+    let selector = format!("{video_selector}+{}", request.format_id);
+    let template = folder.join("%(title).180B [%(id)s].%(ext)s");
+    let mut command = Command::new(yt);
+    hide_console(&mut command);
+    command.arg("--no-warnings").arg("--no-playlist").arg("--newline")
+        .arg("--js-runtimes").arg(format!("deno:{}", deno.display()))
+        .arg("--remote-components").arg("ejs:github")
+        .arg("--ffmpeg-location").arg(ffmpeg)
+        .arg("--format").arg(selector)
+        .arg("--merge-output-format").arg("mp4")
+        .arg("--output").arg(template)
+        .arg("--").arg(&request.url);
+    let output = tokio::time::timeout(Duration::from_secs(60 * 60), command.output()).await
+        .map_err(|_| "Audio-language download timed out after one hour.".to_string())?
+        .map_err(|e| format!("Could not start audio-language download: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let files: Vec<String> = stdout.lines().filter_map(|line| line.strip_prefix("[Merger] Merging formats into \""))
+        .filter_map(|line| line.strip_suffix('"')).map(str::to_string).collect();
+    if files.is_empty() {
+        return Err("yt-dlp completed without reporting a merged output file; verify the destination folder.".into());
+    }
+    Ok(files)
+}
