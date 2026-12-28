@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - clipnest-browser-extension-revamp
+      - feature/audio-language-selection-isolated
   pull_request:
     branches:
       - main
