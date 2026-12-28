@@ -113,6 +113,7 @@ export default function App() {
       && item.request.url.trim()===request.url
       && item.request.mode===request.mode
       && item.request.quality===request.quality
+      && (item.request.audioFormatId||null)===(request.audioFormatId||null)
       && item.request.startSeconds===request.startSeconds
       && item.request.endSeconds===request.endSeconds
       && item.request.playlistFolder===request.playlistFolder
