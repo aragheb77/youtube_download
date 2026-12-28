@@ -875,8 +875,9 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         let selector = if let Some(format_id) = request.audio_format_id.as_deref() {
             if format_id.is_empty() || !format_id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) { return Err("The selected audio track identifier is invalid.".into()); }
             let cap = quality_height_cap(&request.quality).map(|height| format!("[height<={height}]" )).unwrap_or_default();
-            let video = if has_partial_range || chapters_mode { format!("bestvideo[ext=mp4][vcodec^=avc1]{cap}/bestvideo{cap}/best") } else { format!("bestvideo[ext=mp4][vcodec^=avc1]{cap}/bestvideo{cap}/best") };
-            format!("{video}+{format_id}")
+            // Keep the selected audio format explicit in every fallback branch.
+            // A generic "best" fallback can silently select a different audio track.
+            format!("bestvideo[ext=mp4][vcodec^=avc1]{cap}+{format_id}/bestvideo{cap}+{format_id}")
         } else if has_partial_range || chapters_mode { section_format_selector(&request.quality) } else { video_format_selector(&request.quality) };
         cmd.arg("-f").arg(selector);
     }
