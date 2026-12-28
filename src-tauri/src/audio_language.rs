@@ -6,7 +6,7 @@ use tokio::process::Command;
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct AudioTrack {
+pub struct AudioTrack {
     format_id: String,
     language: String,
     label: String,
@@ -15,7 +15,7 @@ struct AudioTrack {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AudioDownloadRequest {
+pub struct AudioDownloadRequest {
     url: String,
     folder: String,
     quality: String,
@@ -100,7 +100,7 @@ pub async fn download_with_audio_language(app: AppHandle, request: AudioDownload
     tokio::fs::create_dir_all(&folder).await.map_err(|e| format!("Could not create download folder: {e}"))?;
     let quality = match request.quality.as_str() {
         "Best" | "" => String::new(),
-        value if value.ends_with('p') && value[..value.len()-1].parse::<u32>().is_ok() => value[..value.len()-1].to_string(),
+        value if value.strip_suffix('p').and_then(|v| v.parse::<u32>().ok()).is_some() => value.strip_suffix('p').unwrap_or_default().to_string(),
         _ => return Err("Unsupported video quality for audio-language download.".into()),
     };
     let video_selector = if quality.is_empty() { "bestvideo".to_string() } else { format!("bestvideo[height<={quality}]") };
@@ -113,7 +113,8 @@ pub async fn download_with_audio_language(app: AppHandle, request: AudioDownload
         .arg("--remote-components").arg("ejs:github")
         .arg("--ffmpeg-location").arg(ffmpeg)
         .arg("--format").arg(selector)
-        .arg("--merge-output-format").arg("mp4")
+        .arg("--merge-output-format").arg("mkv")
+        .arg("--print").arg("after_move:filepath")
         .arg("--output").arg(template)
         .arg("--").arg(&request.url);
     let output = tokio::time::timeout(Duration::from_secs(60 * 60), command.output()).await
@@ -123,8 +124,8 @@ pub async fn download_with_audio_language(app: AppHandle, request: AudioDownload
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let files: Vec<String> = stdout.lines().filter_map(|line| line.strip_prefix("[Merger] Merging formats into \""))
-        .filter_map(|line| line.strip_suffix('"')).map(str::to_string).collect();
+    let files: Vec<String> = stdout.lines().map(str::trim).filter(|line| !line.is_empty())
+        .filter(|line| PathBuf::from(line).is_file()).map(str::to_string).collect();
     if files.is_empty() {
         return Err("yt-dlp completed without reporting a merged output file; verify the destination folder.".into());
     }
