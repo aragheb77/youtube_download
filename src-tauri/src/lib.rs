@@ -27,6 +27,7 @@ fn download_fingerprint(request: &DownloadRequest) -> Result<String, String> {
         "url": request.url.trim(),
         "mode": request.mode,
         "quality": request.quality,
+        "audioFormatId": request.audio_format_id,
         "playlistFolder": request.playlist_folder,
         "numbering": request.numbering,
         "startSeconds": request.start_seconds,
@@ -123,6 +124,7 @@ pub struct DownloadRequest {
     #[serde(default)] selected_playlist_items: Vec<usize>,
     #[serde(default)] selected_chapters: Vec<ChapterSelection>,
     #[serde(default)] force_redownload: bool,
+    #[serde(default)] audio_format_id: Option<String>,
 }
 
 #[cfg(windows)]
@@ -869,7 +871,15 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
         cmd.arg("--download-sections").arg(format!("*{start:.3}-{end:.3}"));
     }
     if request.quality == "MP3" { cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]); }
-    else { let selector = if has_partial_range || chapters_mode { section_format_selector(&request.quality) } else { video_format_selector(&request.quality) }; cmd.arg("-f").arg(selector); }
+    else {
+        let selector = if let Some(format_id) = request.audio_format_id.as_deref() {
+            if format_id.is_empty() || !format_id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) { return Err("The selected audio track identifier is invalid.".into()); }
+            let cap = quality_height_cap(&request.quality).map(|height| format!("[height<={height}]" )).unwrap_or_default();
+            let video = if has_partial_range || chapters_mode { format!("bestvideo[ext=mp4][vcodec^=avc1]{cap}/bestvideo{cap}/best") } else { format!("bestvideo[ext=mp4][vcodec^=avc1]{cap}/bestvideo{cap}/best") };
+            format!("{video}+{format_id}")
+        } else if has_partial_range || chapters_mode { section_format_selector(&request.quality) } else { video_format_selector(&request.quality) };
+        cmd.arg("-f").arg(selector);
+    }
     cmd.arg("--progress-template").arg("download:__CLIPNEST_PROGRESS__%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s");
     cmd.arg(&request.url);
     let initial_stage = if chapters_mode { format!("Downloading {} selected chapter(s); section progress may be limited by YouTube", selected_chapters.len()) }
