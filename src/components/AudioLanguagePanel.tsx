@@ -28,7 +28,7 @@ export default function AudioLanguagePanel({ url, lang, selected, onSelect }: Pr
     <label className="audio-language-label">{lang === "ar" ? "المسار الصوتي" : "Audio track"}
       <select value={selected || ""} onChange={event => onSelect(event.target.value || null)}>
         <option value="">{lang === "ar" ? "الصوت الافتراضي" : "Default audio"}</option>
-        {tracks.map(track => <option key={track.formatId} value={track.formatId}>{track.isOriginal ? (lang === "ar" ? "الصوت الأصلي — " : "Original audio — ") : ""}{track.label}</option>)}
+        {tracks.map(track => <option key={track.formatId} value={track.formatId}>{track.isOriginal ? (lang === "ar" ? "أصلي · " : "Original · ") : ""}{track.label}</option>)}
       </select>
     </label>
     <small>{lang === "ar" ? "التنزيل هيتم من خلال قائمة التنزيل الحالية، مع نفس Progress وPause وCancel ودعم الفصول وتحديد المدة." : "Downloads use the existing queue, progress, pause, cancel, chapter and time-range pipeline."}</small>
