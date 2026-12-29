@@ -89,6 +89,44 @@ fn audio_tracks(info: &Value) -> Vec<AudioTrack> {
     tracks
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn groups_multiple_formats_for_one_audio_track_and_keeps_highest_bitrate() {
+        let info = json!({
+            "language": "en-US",
+            "formats": [
+                {"format_id":"251","acodec":"opus","vcodec":"none","language":"en-US","abr":128.0,"audio_track":{"id":"original","display_name":"Original audio"}},
+                {"format_id":"250","acodec":"opus","vcodec":"none","language":"en-US","abr":64.0,"audio_track":{"id":"original","display_name":"Original audio"}},
+                {"format_id":"140","acodec":"aac","vcodec":"none","language":"ar","abr":128.0,"audio_track":{"id":"arabic","display_name":"Arabic"}},
+                {"format_id":"137","acodec":"avc1","vcodec":"avc1","language":"en-US","abr":192.0}
+            ]
+        });
+        let tracks = audio_tracks(&info);
+        assert_eq!(tracks.len(), 2);
+        assert!(tracks.iter().any(|track| track.format_id == "251" && track.is_original));
+        assert!(tracks.iter().any(|track| track.format_id == "140" && !track.is_original));
+    }
+
+    #[test]
+    fn keeps_distinct_audio_track_ids_even_when_language_matches() {
+        let info = json!({
+            "formats": [
+                {"format_id":"251","acodec":"opus","vcodec":"none","language":"en-US","abr":128.0,"audio_track":{"id":"original","display_name":"Original audio"}},
+                {"format_id":"140","acodec":"aac","vcodec":"none","language":"en-US","abr":128.0,"audio_track":{"id":"commentary","display_name":"Commentary"}}
+            ]
+        });
+        let tracks = audio_tracks(&info);
+        assert_eq!(tracks.len(), 2);
+        assert!(tracks.iter().any(|track| track.label.contains("Original audio")));
+        assert!(tracks.iter().any(|track| track.label.contains("Commentary")));
+    }
+}
+
 #[tauri::command]
 pub async fn inspect_audio_tracks(app: AppHandle, url: String) -> Result<Vec<AudioTrack>, String> {
     if !is_youtube_url(&url) { return Err("Audio language selection currently supports YouTube videos only.".into()); }
