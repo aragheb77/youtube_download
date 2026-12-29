@@ -40,9 +40,12 @@ fn is_youtube_url(value: &str) -> bool {
 }
 
 fn audio_tracks(info: &Value) -> Vec<AudioTrack> {
+    // YouTube may expose several audio-only formats for the same logical track
+    // (different bitrates/codecs). Group by audio_track.id and retain the
+    // highest-bitrate representation so the UI offers one selectable entry.
     let original_language = info.get("language").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-    let mut tracks: Vec<AudioTrack> = Vec::new();
-    let Some(formats) = info.get("formats").and_then(Value::as_array) else { return tracks; };
+    let mut grouped: std::collections::BTreeMap<String, (AudioTrack, f64)> = std::collections::BTreeMap::new();
+    let Some(formats) = info.get("formats").and_then(Value::as_array) else { return Vec::new(); };
     for format in formats {
         let audio = format.get("acodec").and_then(Value::as_str).unwrap_or("none");
         let video = format.get("vcodec").and_then(Value::as_str).unwrap_or("none");
@@ -52,19 +55,37 @@ fn audio_tracks(info: &Value) -> Vec<AudioTrack> {
         let language = format.get("language").and_then(Value::as_str).unwrap_or("").trim();
         let note = format.get("format_note").and_then(Value::as_str).unwrap_or("");
         let track = format.get("audio_track");
-        let track_name = track.and_then(|v| v.get("display_name")).and_then(Value::as_str).unwrap_or("");
-        let track_id = track.and_then(|v| v.get("id")).and_then(Value::as_str).unwrap_or("");
-        let lang = if !language.is_empty() { language.to_string() } else if !track_id.is_empty() { track_id.to_string() } else { "und".to_string() };
-        let original = (!original_language.is_empty() && (lang.eq_ignore_ascii_case(&original_language)
-            || lang.split('-').next().unwrap_or("").eq_ignore_ascii_case(original_language.split('-').next().unwrap_or(""))))
-            || note.to_ascii_lowercase().contains("original");
-        let label = if !track_name.is_empty() { format!("{track_name} ({lang})") }
-            else if lang == "und" { format!("Audio track ({id})") } else { lang.clone() };
-        if !tracks.iter().any(|existing| existing.format_id == id) {
-            tracks.push(AudioTrack { format_id: id.to_string(), language: lang, label, is_original: original });
+        let track_name = track.and_then(|v| v.get("display_name")).and_then(Value::as_str).unwrap_or("").trim();
+        let track_id = track.and_then(|v| v.get("id")).and_then(Value::as_str).unwrap_or("").trim();
+        let lang = if !language.is_empty() { language.to_string() } else { "und".to_string() };
+        // Prefer YouTube's stable track ID. If unavailable, use descriptive
+        // metadata; only fall back to format ID when no track identity exists.
+        let key = if !track_id.is_empty() {
+            format!("track:{track_id}")
+        } else if !track_name.is_empty() {
+            format!("name:{}:{}", lang.to_ascii_lowercase(), track_name.to_ascii_lowercase())
+        } else {
+            format!("format:{id}")
+        };
+        let original = (!original_language.is_empty() && lang.eq_ignore_ascii_case(&original_language))
+            || note.to_ascii_lowercase().contains("original")
+            || track_name.to_ascii_lowercase().contains("original");
+        let label = if !track_name.is_empty() {
+            if lang == "und" { track_name.to_string() } else { format!("{track_name} · {lang}") }
+        } else if lang == "und" { format!("Audio track ({id})") } else { lang.clone() };
+        let abr = format.get("abr").and_then(Value::as_f64).unwrap_or(0.0);
+        let candidate = AudioTrack { format_id: id.to_string(), language: lang, label, is_original: original };
+        match grouped.get_mut(&key) {
+            Some((existing, best_abr)) if abr > *best_abr => {
+                *existing = candidate;
+                *best_abr = abr;
+            }
+            None => { grouped.insert(key, (candidate, abr)); }
+            _ => {}
         }
     }
-    tracks.sort_by(|a,b| b.is_original.cmp(&a.is_original).then_with(|| a.label.cmp(&b.label)));
+    let mut tracks: Vec<AudioTrack> = grouped.into_values().map(|(track, _)| track).collect();
+    tracks.sort_by(|a,b| b.is_original.cmp(&a.is_original).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase())));
     tracks
 }
 
