@@ -64,7 +64,18 @@ fn audio_tracks(info: &Value) -> Vec<AudioTrack> {
         } else if !track_name.is_empty() {
             format!("name:{}:{}", lang.to_ascii_lowercase(), track_name.to_ascii_lowercase())
         } else {
-            format!("format:{id}")
+            // Some yt-dlp extractor responses omit audio_track.id and
+            // audio_track.display_name. In that case, format_id identifies an
+            // encoding, not a logical track. Group by the best available
+            // descriptive identity instead of exposing every bitrate/codec.
+            let descriptor = if !track_name.is_empty() {
+                track_name.to_ascii_lowercase()
+            } else if !note.trim().is_empty() {
+                note.trim().to_ascii_lowercase()
+            } else {
+                String::new()
+            };
+            format!("fallback:{}:{}", lang.to_ascii_lowercase(), descriptor)
         };
         // Language equality alone cannot identify the original: a dubbed or
         // commentary track may use the same language. Require explicit track metadata.
@@ -110,6 +121,22 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         assert!(tracks.iter().any(|track| track.format_id == "251" && track.is_original));
         assert!(tracks.iter().any(|track| track.format_id == "140" && !track.is_original));
+    }
+
+    #[test]
+    fn groups_same_language_formats_when_track_identity_metadata_is_missing() {
+        let info = json!({
+            "formats": [
+                {"format_id":"251","acodec":"opus","vcodec":"none","language":"en-US","abr":128.0,"format_note":"Original audio"},
+                {"format_id":"250","acodec":"opus","vcodec":"none","language":"en-US","abr":64.0,"format_note":"Original audio"},
+                {"format_id":"140","acodec":"aac","vcodec":"none","language":"ar","abr":128.0},
+                {"format_id":"141","acodec":"opus","vcodec":"none","language":"ar","abr":96.0}
+            ]
+        });
+        let tracks = audio_tracks(&info);
+        assert_eq!(tracks.len(), 2);
+        assert!(tracks.iter().any(|track| track.format_id == "251"));
+        assert!(tracks.iter().any(|track| track.language == "ar"));
     }
 
     #[test]
