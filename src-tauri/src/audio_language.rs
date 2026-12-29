@@ -43,7 +43,6 @@ fn audio_tracks(info: &Value) -> Vec<AudioTrack> {
     // YouTube may expose several audio-only formats for the same logical track
     // (different bitrates/codecs). Group by audio_track.id and retain the
     // highest-bitrate representation so the UI offers one selectable entry.
-    let original_language = info.get("language").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
     let mut grouped: std::collections::BTreeMap<String, (AudioTrack, f64)> = std::collections::BTreeMap::new();
     let Some(formats) = info.get("formats").and_then(Value::as_array) else { return Vec::new(); };
     for format in formats {
@@ -67,8 +66,9 @@ fn audio_tracks(info: &Value) -> Vec<AudioTrack> {
         } else {
             format!("format:{id}")
         };
-        let original = (!original_language.is_empty() && lang.eq_ignore_ascii_case(&original_language))
-            || note.to_ascii_lowercase().contains("original")
+        // Language equality alone cannot identify the original: a dubbed or
+        // commentary track may use the same language. Require explicit track metadata.
+        let original = note.to_ascii_lowercase().contains("original")
             || track_name.to_ascii_lowercase().contains("original");
         let label = if !track_name.is_empty() {
             if lang == "und" { track_name.to_string() } else { format!("{track_name} · {lang}") }
