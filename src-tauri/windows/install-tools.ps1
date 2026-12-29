@@ -32,7 +32,7 @@ function Get-RemoteSizeMB([string]$Url) {
 function Write-VersionStatus([string]$Tool, [string]$Installed, [string]$Latest, [bool]$Current) {
   $installedLabel = if ($Installed) { $Installed } else { "Not installed / unusable" }
   $latestLabel = if ($Latest) { $Latest } else { "Could not check" }
-  $status = if ($Current) { "Up to date — no download" } elseif ($Latest) { "Update required" } else { "Preserving installed version" }
+  $status = if ($Current) { "Up to date - no download" } elseif ($Latest) { "Update required" } else { "Preserving installed version" }
   $color = if ($Current) { "Green" } elseif ($Latest) { "Yellow" } else { "DarkYellow" }
   Write-Host ("{0}: Installed [{1}] | Latest [{2}] | {3}" -f $Tool,$installedLabel,$latestLabel,$status) -ForegroundColor $color
 }
