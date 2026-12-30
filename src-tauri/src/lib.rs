@@ -872,7 +872,7 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     }
     if request.quality == "MP3" { cmd.args(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192"]); }
     else {
-        let selector = if let Some(format_id) = request.audio_format_id.as_deref() {
+        let selector = if let Some(format_id) = (!playlist).then(|| request.audio_format_id.as_deref()).flatten() {
             if format_id.is_empty() || !format_id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) { return Err("The selected audio track identifier is invalid.".into()); }
             let cap = quality_height_cap(&request.quality).map(|height| format!("[height<={height}]" )).unwrap_or_default();
             // Keep the selected audio format explicit in every fallback branch.
