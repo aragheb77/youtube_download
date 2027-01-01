@@ -260,3 +260,11 @@
 .audio-language-card .audio-language-label{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:8px;margin:14px 0 10px;max-width:100%;font-size:13px;font-weight:650}
 .audio-language-card .audio-language-label select{display:block;width:100%;min-width:0;max-width:100%;height:42px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);color:var(--text)}
 .audio-language-card>small{display:block;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+
+
+/* Queue panel: user-resizable height with an accessible collapse toggle. */
+.queue-content{resize:vertical;overflow:auto;min-height:110px;max-height:70vh;padding:2px 2px 5px;}
+.queue-content .queue-list{max-height:none;overflow:visible;}
+.queue-toggle-btn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:29px;border:1px solid var(--border-color);border-radius:8px;background:var(--surface-color);color:var(--text);cursor:pointer;}
+.queue-toggle-btn:hover{border-color:var(--accent);color:var(--accent);}
+@media(max-width:620px){.queue-content{min-height:100px;max-height:60vh;}}
