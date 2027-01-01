@@ -268,3 +268,22 @@
 .queue-toggle-btn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:29px;border:1px solid var(--border-color);border-radius:8px;background:var(--surface-color);color:var(--text);cursor:pointer;}
 .queue-toggle-btn:hover{border-color:var(--accent);color:var(--accent);}
 @media(max-width:620px){.queue-content{min-height:100px;max-height:60vh;}}
+
+
+/* Approved two-column workspace: retain the existing top bar and place the queue beside the download workflow. */
+.shell{width:min(100%,1600px);padding:18px clamp(16px,2vw,30px) 28px}
+.workspace-layout{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(350px,.92fr);align-items:start;gap:14px;min-width:0}
+.workspace-main{display:flex;flex-direction:column;min-width:0;gap:0}
+.workspace-main>.card,.workspace-main>.download-panel{min-width:0}
+.workspace-queue{position:sticky;top:96px;min-width:0;max-height:calc(100vh - 116px);display:flex;flex-direction:column}
+.workspace-queue>.smart-queue{margin:0;min-height:280px;max-height:calc(100vh - 116px);overflow:hidden;padding:17px;gap:12px}
+.workspace-queue .queue-content{min-height:0;max-height:calc(100vh - 205px);overflow-y:auto;overflow-x:hidden;resize:vertical;padding:2px 3px 6px}
+.workspace-queue .queue-list{max-height:none;overflow:visible}
+.workspace-queue .queue-item{align-items:flex-start;gap:8px;padding:10px}
+.workspace-queue .queue-controls{flex-wrap:wrap;justify-content:flex-end;max-width:100px}
+.workspace-queue .queue-item-meta{gap:5px 8px}
+.workspace-queue .queue-note{font-size:10px}
+.workspace-queue .queue-actions{min-height:0}
+.workspace-queue .queue-heading-actions{flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:1100px){.workspace-layout{grid-template-columns:minmax(0,1fr)}.workspace-queue{position:static;max-height:none}.workspace-queue>.smart-queue{max-height:none}.workspace-queue .queue-content{max-height:420px}}
+@media(max-width:760px){.shell{padding:14px}.workspace-layout{gap:10px}.workspace-queue>.smart-queue{padding:14px}.workspace-queue .queue-controls{max-width:none}}
