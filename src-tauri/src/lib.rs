@@ -654,15 +654,24 @@ async fn preview(app: AppHandle, cache: State<'_, MetadataCache>, url: String, m
         if let Ok(mut entries) = cache.entries.lock() { entries.insert(first_url.trim().to_string(), (Instant::now(), first_metadata.clone())); }
         first_metadata
     } else { meta.clone() };
-    let entries: Vec<PlaylistItem> = raw_entries.iter().enumerate().map(|(i,e)| {
+    let entries: Vec<PlaylistItem> = raw_entries.iter().enumerate().filter_map(|(i,e)| {
+        // yt-dlp can return placeholder rows for unavailable/hidden playlist
+        // entries. Never expose these rows as selectable download targets.
+        let title = e.get("title").and_then(Value::as_str).map(str::trim).filter(|value| {
+            !value.is_empty() && !value.eq_ignore_ascii_case("Untitled video")
+        })?;
+        let url = video_url(e);
+        if url.is_empty() { return None; }
         let id = e.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-        PlaylistItem {
-            id: if id.is_empty() { format!("entry-{i}") } else { id.clone() },
+        Some(PlaylistItem {
+            id: if id.is_empty() { format!("entry-{i}") } else { id },
+            // Keep yt-dlp's original playlist index; filtering must not renumber
+            // the remaining entries because download selection uses these indices.
             index: playlist_index(e, i + 1),
-            title: e.get("title").and_then(Value::as_str).unwrap_or("Untitled video").to_string(),
+            title: title.to_string(),
             duration: e.get("duration").and_then(Value::as_f64),
-            url: video_url(e),
-        }
+            url,
+        })
     }).collect();
     let chapters = if is_playlist { Vec::new() } else { chapters_from_metadata(&video) };
     let sizes = estimate_sizes(&video, if want_list { &raw_entries } else { &[] });
@@ -1332,6 +1341,24 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playlist_preview_excludes_placeholder_entries_without_renumbering_valid_items() {
+        let entries = vec![
+            json!({"id":"valid-one","title":"Valid video","duration":120.0,"url":"https://www.youtube.com/watch?v=valid-one","playlist_index":1}),
+            json!({"id":"missing","duration":null,"playlist_index":2}),
+            json!({"id":"valid-live","title":"Live stream","url":"https://www.youtube.com/watch?v=valid-live","playlist_index":3}),
+            json!({"id":"placeholder","title":"Untitled video","duration":null,"playlist_index":4}),
+        ];
+        let selected: Vec<(usize, String)> = entries.iter().enumerate().filter_map(|(i, entry)| {
+            let title = entry.get("title").and_then(Value::as_str).map(str::trim)
+                .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("Untitled video"))?;
+            let url = video_url(entry);
+            if url.is_empty() { return None; }
+            Some((playlist_index(entry, i + 1), title.to_string()))
+        }).collect();
+        assert_eq!(selected, vec![(1, "Valid video".to_string()), (3, "Live stream".to_string())]);
+    }
+
     #[test]
     fn extractive_summary_returns_relevant_transcript_sentences_in_source_order() {
         let transcript = "Today we discuss gardening.\nGardening requires water and sunlight for healthy plants.\nThe football match starts at seven.\nWater and sunlight help plants grow.";
