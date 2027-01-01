@@ -904,63 +904,84 @@ async fn download(app: AppHandle, state: State<'_, DownloadState>, cache: State<
     };
     if state.paused.load(Ordering::SeqCst) { return Err("Download paused; partial files retained for resume.".into()); }
     if state.cancelled.load(Ordering::SeqCst) { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err("Download cancelled.".into()); }
-    if !success {
-        let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+    let process_error = if success { None } else {
         let detail = error_lines.iter().rev().take(5).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        if detail.contains("HTTP Error 403: Forbidden") { return Err(format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry.\n{}", detail)); }
-        return Err(if detail.is_empty() { "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string() } else { format!("yt-dlp failed:\n{}", detail) });
-    }
+        Some(if detail.contains("HTTP Error 403: Forbidden") {
+            format!("YouTube rejected the media stream (HTTP 403). yt-dlp could read the video details, but the media URL was denied or expired. Update/repair yt-dlp in ClipNest and retry.\n{}", detail)
+        } else if detail.is_empty() {
+            "yt-dlp failed. Check your connection, video availability, or yt-dlp version.".to_string()
+        } else { format!("yt-dlp failed:\n{}", detail) })
+    };
+    // yt-dlp finalizes each playlist item/chapter into staged_output as soon
+    // as that item is complete. Salvage and finalize every valid output even
+    // when a later item makes the overall yt-dlp process exit unsuccessfully.
     let mut files = match collect_media_files(&staged_output) {
         Ok(files) => files,
         Err(error) => { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(error); }
     };
-    if files.is_empty() { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err("yt-dlp exited successfully but produced no completed media file in its isolated output directory.".into()); }
+    if files.is_empty() {
+        let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+        return Err(process_error.unwrap_or_else(|| "yt-dlp exited successfully but produced no completed media file in its isolated output directory.".into()));
+    }
     if chapters_mode {
         files.sort_by_key(chapter_output_number);
-        if files.len() != selected_chapters.len() { return Err(format!("Requested {} chapters, but yt-dlp completed {} section files. Some selected chapters may have failed.", selected_chapters.len(), files.len())); }
         let mut renamed = Vec::with_capacity(files.len());
-        for (file, chapter) in files.iter().zip(selected_chapters.iter()) {
-            let target = staged_output.join(chapter_output_filename(chapter, file, request.quality == "MP3", request.numbering));
-            let target = unique_output_path(target);
-            std::fs::rename(file, &target).map_err(|e| format!("Could not rename chapter {} output: {e}", chapter.index))?;
-            renamed.push(target);
+        for (position, file) in files.iter().enumerate() {
+            if let Some(chapter) = selected_chapters.get(position) {
+                let target = staged_output.join(chapter_output_filename(chapter, file, request.quality == "MP3", request.numbering));
+                let target = unique_output_path(target);
+                if let Err(error) = std::fs::rename(file, &target) {
+                    let _ = tokio::fs::remove_dir_all(&temp_folder).await;
+                    return Err(format!("Could not rename completed chapter {} output: {error}", chapter.index));
+                }
+                renamed.push(target);
+            } else { renamed.push(file.clone()); }
         }
         files = renamed;
     }
     let expected_range = request.start_seconds.zip(request.end_seconds).map(|(start, end)| end - start);
-    let _ = app.emit("download-progress", json!({"percent":96.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"completedChapters":selected_chapters.len(),"totalChapters":selected_chapters.len(),"stage":"Validating downloaded media"}));
-    for (i, file) in files.iter().enumerate() {
-        let expected_duration = if chapters_mode { selected_chapters.get(i).map(|ch| ch.end_seconds - ch.start_seconds) } else { expected_range };
-        if let Err(error) = validate_downloaded_media(file, &ffprobe, request.quality == "MP3", expected_duration).await {
-            let display_path = file.display().to_string();
-            let _ = tokio::fs::remove_dir_all(&temp_folder).await;
-            return Err(format!("Media validation failed for {}: {error}", display_path));
-        }
-    }
     let mut finalized_files = Vec::with_capacity(files.len());
-    for file in files.drain(..) {
+    let mut item_errors = Vec::new();
+    for (i, file) in files.drain(..).enumerate() {
+        let expected_duration = if chapters_mode { selected_chapters.get(i).map(|ch| ch.end_seconds - ch.start_seconds) } else { expected_range };
+        if let Err(error) = validate_downloaded_media(&file, &ffprobe, request.quality == "MP3", expected_duration).await {
+            item_errors.push(format!("{}: {error}", file.file_name().and_then(|name| name.to_str()).unwrap_or("completed item")));
+            let _ = tokio::fs::remove_file(&file).await;
+            continue;
+        }
         let relative = match file.strip_prefix(&staged_output) {
             Ok(relative) => relative.to_path_buf(),
-            Err(error) => { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(format!("Cannot resolve staged output path: {error}")); }
+            Err(error) => { item_errors.push(format!("Cannot resolve staged output path: {error}")); continue; }
         };
         let relative = if chapters_mode { relative } else { strip_youtube_id_suffix(&relative) };
-        // Keep every chapter from this video together in a title-named folder.
-        // Chapter filenames are numbered below using the original one-based chapter index.
         let output_root = chapter_folder_name.as_ref().map(|name| folder.join(name)).unwrap_or_else(|| folder.clone());
         let destination = output_root.join(relative);
         if let Some(parent) = destination.parent() {
-            if let Err(error) = tokio::fs::create_dir_all(parent).await { let _ = tokio::fs::remove_dir_all(&temp_folder).await; return Err(format!("Cannot create final output folder: {error}")); }
+            if let Err(error) = tokio::fs::create_dir_all(parent).await {
+                item_errors.push(format!("Cannot create final output folder: {error}"));
+                continue;
+            }
         }
         let destination = unique_output_path(destination);
-        if let Err(error) = tokio::fs::rename(&file, &destination).await {
-            let _ = tokio::fs::remove_dir_all(&temp_folder).await;
-            return Err(format!("Could not move validated media into the selected download folder: {error}"));
+        match tokio::fs::rename(&file, &destination).await {
+            Ok(()) => finalized_files.push(destination),
+            Err(error) => item_errors.push(format!("Could not move completed media into the selected download folder: {error}")),
         }
-        finalized_files.push(destination);
     }
     let _ = tokio::fs::remove_dir_all(&temp_folder).await;
-    let _ = app.emit("download-progress", json!({"percent":100.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"completedChapters":selected_chapters.len(),"totalChapters":selected_chapters.len(),"stage":"Download complete"}));
     let file_paths: Vec<String> = finalized_files.iter().map(|file| file.to_string_lossy().to_string()).collect();
+    if let Some(error) = process_error {
+        return Err(format!("{error}\n{} completed item(s) were preserved in the selected folder.{}", finalized_files.len(),
+            if item_errors.is_empty() { String::new() } else { format!("\nAdditional item errors: {}", item_errors.join("; ")) }));
+    }
+    if !item_errors.is_empty() {
+        return Err(format!("{} completed item(s) were preserved, but {} item(s) could not be validated or finalized: {}",
+            finalized_files.len(), item_errors.len(), item_errors.join("; ")));
+    }
+    if chapters_mode && finalized_files.len() != selected_chapters.len() {
+        return Err(format!("Requested {} chapters, but only {} completed chapters were preserved.", selected_chapters.len(), finalized_files.len()));
+    }
+    let _ = app.emit("download-progress", json!({"percent":100.0,"progressKnown":true,"speed":"","eta":"","downloadedBytes":0,"completedChapters":selected_chapters.len(),"totalChapters":selected_chapters.len(),"stage":"Download complete"}));
     if let Err(error) = record_download(&app, &request, &file_paths) { let _ = app.emit("download-log", format!("Download completed, but duplicate history could not be saved: {error}")); }
     let _ = app.emit("download-complete", json!({"folder": folder.to_string_lossy(), "files": file_paths}));
     Ok(file_paths)
